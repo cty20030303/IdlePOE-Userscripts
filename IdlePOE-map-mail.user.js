@@ -1,0 +1,419 @@
+// ==UserScript==
+// @name IdlePOE 地图自寄
+// @namespace idlepoe.wil
+// @description 按背包总量定时将同名常规地图邮寄给当前角色，每封 100 张，默认 T16
+// @version 1.6
+// @match https://poe.faith.wang/*
+// @grant none
+// @noframes
+// @run-at document-idle
+// @license MIT
+// @author cty200303gmail.com
+// @updateURL https://openuserjs.org/meta/cty200303gmail.com/IdlePOE_%E5%9C%B0%E5%9B%BE%E8%87%AA%E5%AF%84.meta.js
+// @downloadURL https://openuserjs.org/install/cty200303gmail.com/IdlePOE_%E5%9C%B0%E5%9B%BE%E8%87%AA%E5%AF%84.user.js
+// ==/UserScript==
+/*
+MIT License
+Copyright (c) 2026 cty200303gmail.com
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+(()=>{
+'use strict';
+
+const lockName='idlepoe.selfmail',key='idlepoe.selfmail.v16';
+let selfName,activeId;
+const get=()=>JSON.parse(localStorage.getItem(key)||'{"high":450,"min":5,"tier":16,"on":false,"next":0}');
+function save(changes){localStorage.setItem(key,JSON.stringify({...get(),...changes}));render()}
+const host=document.createElement('div');
+host.style.cssText='position:fixed;right:12px;top:22%;z-index:2147483646';
+document.body.append(host);
+const ui=host.attachShadow({mode:'open'});
+ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1px solid #be9957;border-radius:7px;font:14px/2 sans-serif}summary{color:#f6cb81;cursor:pointer}input,button{background:#273c50;color:white;border:1px solid #789;padding:5px;border-radius:4px}input{width:48px}button{cursor:pointer}output{display:block;max-width:260px;line-height:1.6}</style>
+<details><summary></summary><span id="who">当前角色</span> · 每封固定 100 张，仅同名常规底图<br>
+总数超过 <input type=number> 张，每 <input type=number> 分钟<br>
+只寄 T<input type=number> ，不足 100 张等待<br>
+<button>后台试选</button> <button>保存并启动</button> <button>停止</button>
+<output></output></details>`;
+const fields=[...ui.querySelectorAll('input')], [preview,start,stop]=ui.querySelectorAll('button');
+function render(){
+ const c=get();
+ ui.querySelector('summary').textContent='地图自寄 1.6 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
+ fields.forEach((x,i)=>{if(ui.activeElement!==x)x.value=[c.high,c.min,c.tier][i]});
+}
+render();
+window.addEventListener('storage',e=>{if(e.key===key)render()});
+const stamp=msg=>new Date().toLocaleTimeString()+' '+msg;
+const log=msg=>save({msg:stamp(msg)});
+let doc,frame;
+const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+const all=(s,r=doc)=>[...r.querySelectorAll(s)].filter(x=>x.getClientRects().length);
+const one=(s,r)=>all(s,r)[0],txt=x=>x?.innerText.replace(/\s/g,'');
+const button=(s,r)=>all('button',r).find(x=>txt(x)===s&&!x.disabled);
+const sleep=n=>new Promise(resolve=>setTimeout(resolve,n));
+async function read(path){
+ const token=localStorage.token||sessionStorage.token;
+ check(token,'请先登录');
+ const headers={Authorization:'Bearer '+token.replace(/^Bearer\s+/i,'')};
+ if(localStorage.character_id)headers.CharacterId=localStorage.character_id;
+ const res=await fetch('/api/'+path,{headers,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12000)});
+ const j=await res.json();
+ check(res.ok&&j.success!==false,j.message||'读取失败');
+ return j.data||j;
+}
+async function identity(){
+ const c=await read('character');
+ const id=String(c.id||c._id||'');
+ check(typeof c.name==='string'&&c.name.trim()&&c.name===c.name.trim()&&id&&(!localStorage.character_id||id===localStorage.character_id),'无法确认当前角色');
+ check(!activeId||(activeId===id&&selfName===c.name),'角色变化，本轮取消');
+ activeId=id;
+ selfName=c.name;
+ ui.querySelector('#who').textContent='自寄给 '+selfName;
+ return id;
+}
+async function count(){
+ const d=await read('atlas/backpack?page=1&pageSize=20');
+ check(Array.isArray(d.maps)&&Number.isInteger(+d.total)&&d.total!=null,'地图总数未知');
+ return +d.total;
+}
+const title=()=>one('#form_item_title'),content=()=>one('#form_item_content');
+const receiver=()=>one('#form_item_receiverName');
+const selected=()=>receiver()?.closest('.ant-select')?.querySelector('.ant-select-selection-item');
+const clean=()=>['货币','材料','装备','技能石','封魔之玉'].every(k=>doc.body.innerText.includes('未添加'+k));
+const empty=()=>title()&&!title().value&&content()&&!content().value&&receiver()&&!receiver().value&&!selected()&&clean()&&doc.body.innerText.includes('未添加地图')&&!one('.ant-modal');
+
+let version;
+function guard(){check(get().version===version,'任务已取消')}
+async function queued(){
+ const s=await read('atlas/session');
+ check(Array.isArray(s.queue),'队列读取失败');
+ return new Set([...s.queue,s.active?.map].filter(Boolean).map(x=>String(x.id)));
+}
+async function wait(fn,msg){
+ for(let i=0;i<90;i++){guard();const x=fn();if(x)return x;await sleep(130)}
+ throw Error(msg);
+}
+function fill(el,value){
+ el.focus();el.value=value;el.dispatchEvent(new doc.defaultView.Event('input',{bubbles:true}));
+}
+
+// Always match the actual attachment IDs. Drops during delivery change the total.
+async function inventory(records=new Map()){
+ const ids=new Set();
+ let total;
+ for(let page=1;page<=40;page++){
+  guard();
+  const d=await read('atlas/backpack?page='+page+'&pageSize=100');
+  if(page===1)total=Number(d.total);
+  check(d.total!=null&&Number.isInteger(total)&&total>=0&&Number(d.total)===total&&Array.isArray(d.maps),'背包正在变化');
+  for(const map of d.maps){
+   check(map.id&&!ids.has(String(map.id)),'地图分页变化');
+   ids.add(String(map.id));records.set(String(map.id),map);
+  }
+  if(ids.size===total)return ids;
+  check(d.maps.length&&ids.size<total,'地图清单不完整');
+ }
+ throw Error('地图分页异常');
+}
+function remaining(batch,ids){return batch.filter(x=>ids.has(x)).length}
+
+function eligible(m,t){
+ const tier=[m.mapTier,m.tier,m.baseMap?.tier,m.data?.mapTier,m.data?.tier,m.data?.baseMap?.tier].map(Number).find(n=>Number.isInteger(n)&&n>0);
+ if(tier&&tier!==t)return false;
+ return [m.baseMap?.name,m.data?.baseMap?.name,m.baseName,m.name,m.displayName,m.data?.name,m.data?.displayName]
+  .some(n=>String(n||'').replace(/\s/g,'')===t+'阶地图')&&allowed(m);
+}
+function allowed(m){
+ return [m,m.data,m.baseMap,m.data?.baseMap].filter(Boolean).every(x=>
+ !['bound','isBound','characterBound','isCharacterBound','accountBound','soulbound','isSoulbound','boundToCharacter','isUnique','inQueue','isQueued'].some(k=>[true,1,'1','true'].includes(x[k]))&&
+ !['boundCharacterId','boundToCharacterId'].some(k=>x[k]&&!/^(0+|false)$/i.test(String(x[k])))&&
+ !['canMail','mailable','canSend'].some(k=>[false,0,'0','false'].includes(x[k])));
+}
+function rowMatches(row,t){
+ const name=txt(one('.name-text',row))||txt(row).replace(/^T\d{1,2}(?=\D)/,'');
+ return txt(one('.tier-badge',row))==='T'+t&&(name===t+'阶地图'||txt(row)==='T'+t+t+'阶地图');
+}
+function rank(records,t,excluded,c,now){
+ const pool=[...records].filter(([id,m])=>!excluded.has(id)&&eligible(m,t)&&!(c.block?.[id]>now)).map(([id])=>id);
+ if(c.failed?.length){
+  const old=new Set(c.failed);
+  for(let i=pool.length-1;i>0;i--){
+   const j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];
+  }
+  pool.sort((a,b)=>Number(old.has(a))-Number(old.has(b)));
+ }
+ return pool;
+}
+function rejection(p,now){
+ const block=Object.fromEntries(Object.entries(get().block||{}).filter(([,until])=>until>now));
+ const message=p.error||'';
+ const named=p.ids.filter(x=>x.length>=12&&message.split(/[^a-zA-Z0-9_-]+/).includes(x));
+ if(named.length===1&&/绑定|不可邮寄|无法邮寄|不能邮寄|不可交易|bound|not tradable/i.test(message))
+  block[named[0]]=now+6*3600000;
+ return {block,failed:p.ids};
+}
+// Learn only field names for a plain self-mail, never credentials or arbitrary attachments.
+let schema,observed;
+function learn(raw,p){
+ try{
+  const obj=JSON.parse(raw);
+  const fields=Object.keys(obj);
+  const to=fields.find(k=>/^(receiverName|recipientName|toName)$/.test(k)&&obj[k]===selfName);
+  const maps=fields.find(k=>/^(mapIds|atlasMapIds|maps|atlasMaps)$/.test(k)&&Array.isArray(obj[k])&&obj[k].length===100&&p.ids.every(x=>obj[k].includes(x)));
+  const subject='地图 T'+p.tier+' ×100';
+  if(!to||!maps||obj.title!==subject||obj.content!==subject)return;
+  const extra=fields.filter(k=>![to,maps,'title','content'].includes(k));
+  if(extra.some(k=>!/^\w+$/.test(k)||!Array.isArray(obj[k])||obj[k].length))return;
+  p.shape={to,maps,extra};
+ }catch{}
+}
+function observe(w,p){
+ const matches=(url,method)=>{try{return String(method).toUpperCase()==='POST'&&new URL(url,w.location.href).href===location.origin+'/api/mail/send'}catch{return false}};
+ const f=w.fetch;
+ w.fetch=function(url,init){if(matches(url?.url||url,init?.method))learn(init.body,p);return f.apply(this,arguments)};
+ const proto=w.XMLHttpRequest.prototype,open=proto.open,send=proto.send,requests=new WeakSet();
+ proto.open=function(method,url){requests.delete(this);if(matches(url,method))requests.add(this);return open.apply(this,arguments)};
+ proto.send=function(body){if(requests.has(this))learn(body,p);return send.apply(this,arguments)};
+}
+async function direct(c,id,ids){
+ const {to,maps,extra}=schema;
+ const subject='地图 T'+c.tier+' ×100';
+ const body={...Object.fromEntries(extra.map(k=>[k,[]])),[to]:selfName,[maps]:ids,title:subject,content:subject};
+ const q=await queued();
+ check(ids.every(x=>!q.has(x))&&await identity()===id,'角色或队列变化');
+ guard();
+ if(await count()<=c.high)return log('库存回落');
+ check(await identity()===id,'角色变化');
+ guard();
+ const p={id,ids,tier:c.tier,due:Date.now()+c.min*60000};
+ save({pending:p,next:Date.now()+30000,msg:stamp('正在自寄')});
+ const headers={'Content-Type':'application/json',Authorization:'Bearer '+(localStorage.token||sessionStorage.token).replace(/^Bearer\s+/i,'')};
+ headers.CharacterId=id;
+ const res=await fetch('/api/mail/send',{method:'POST',headers,body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
+ const j=await res.json();
+ guard();
+ if(!res.ok||j.success===false){p.error=String(j.message||j.error||res.status).slice(0,220);save({pending:p});if(!/绑定|邮寄|交易/.test(p.error))schema=null}
+ await reconcile(p,id);
+}
+async function reconcile(p,id){
+ check(p.id===id,'等待原角色登录');
+ const left=remaining(p.ids,await inventory());
+ guard();
+ const now=Date.now();
+ if(!left){
+  if(observed?.shape&&!p.error&&observed.id===p.id&&observed.due===p.due)schema=observed.shape;
+  save({pending:null,failed:[],last:stamp('T'+p.tier+' ×100 已移出背包'),msg:stamp('核对完成'),next:Math.max(now,p.due)});
+  return;
+ }
+ // Never replay an uncertain request. Only allow a fresh selection after two scans.
+ if(!p.scan||now-p.scan<30000){
+  save({pending:{...p,scan:p.scan||now},next:(p.scan||now)+30000,msg:stamp('仍有 '+left+' 张在背包，稍后复查'+(p.error?' · '+p.error:''))});
+  return;
+ }
+ save({...rejection(p,now),pending:null,next:Math.max(now+60000,p.due),last:stamp('上批仍有 '+left+' 张在背包'+(p.error?' · '+p.error:'')),msg:stamp('下轮重新选图')});
+}
+async function round(c,dry,id){
+ const n=await count();
+ if(!dry&&n<=c.high)return log(n+' 张，未超过 '+c.high);
+ guard();
+ const records=new Map();
+ await inventory(records);
+ const excluded=await queued();
+ guard();
+ const pool=rank(records,c.tier,excluded,c,Date.now());
+ const info='背包 '+records.size+' 张，按名称识别 T'+c.tier+' '+pool.length+' 张';
+ if(!dry&&schema&&pool.length>=100)return direct(c,id,pool.slice(0,100));
+ if(records.size<100)return log(info+'，等待补足');
+ log(info+'，核对可寄列表…');
+ frame=document.createElement('iframe');
+ frame.style.cssText='position:fixed;left:-3000px;top:0;width:1300px;height:900px;opacity:0;pointer-events:none';
+ frame.tabIndex=-1;
+ frame.setAttribute('aria-hidden','true');
+ frame.src='/mail';
+ document.body.append(frame);
+ const tab=await wait(()=>{
+  doc=frame.contentDocument;
+  return doc&&all('[role=tab]').find(t=>txt(t)==='发送邮件');
+ },'后台邮件页无法加载');
+ tab.click();
+ await wait(empty,'后台发件表单不可用');
+ const tier=c.tier,batch=new Set();
+ button('添加地图').click();
+ const modal=await wait(()=>all('.ant-modal').find(x=>txt(x).includes('选择地图')),'找不到选择地图窗口');
+ const rows=()=>all('tr[data-row-key]',modal);
+ const ready=()=>!one('.ant-spin-spinning',modal)&&rows().length;
+
+ // Use the game's rendered name for map records with no usable base name.
+ const candidates=new Map(),seen=new Set(),stats={other:0,queue:0,disabled:0,blocked:0,unknown:0};
+ const pages=[];
+ const nextButton=()=>one('.ant-pagination-next:not(.ant-pagination-disabled) button',modal);
+ for(let page=1;page<=60;page++){
+  await wait(ready,'没有可读的附件列表');
+  const first=rows()[0].dataset.rowKey;
+  for(const row of rows()){
+   const key=row.dataset.rowKey,box=one('input[type=checkbox]',row);
+   if(seen.has(key))continue;
+   seen.add(key);
+   const m=records.get(key);
+   if(!m){stats.unknown++;continue}
+   if(excluded.has(key)){stats.queue++;continue}
+   if(!box||box.disabled||box.checked){stats.disabled++;continue}
+   if(!rowMatches(row,tier)&&!(eligible(m,tier)&&txt(one('.tier-badge',row))==='T'+tier)){stats.other++;continue}
+   if(!allowed(m)||c.block?.[key]>Date.now()){stats.blocked++;continue}
+   candidates.set(key,{tier,name:tier+'阶地图'});
+  }
+  pages.push(first);
+  if(candidates.size>=100&&!c.failed?.length)break;
+  const next=nextButton();
+  if(!next||next.disabled)break;
+  next.click();await wait(()=>ready()&&rows()[0].dataset.rowKey!==first,'读取邮寄列表翻页失败');
+ }
+ const detail='背包 '+records.size+'，已查 '+seen.size+'，可选 T'+tier+' '+candidates.size+'，队列 '+stats.queue+'，不可勾选 '+stats.disabled+'，受限 '+stats.blocked+'，其他 '+stats.other+'，编号未匹配 '+stats.unknown;
+ if(candidates.size<100)return log(detail+'，等待补足');
+ const target=new Set(rank(candidates,tier,excluded,c,Date.now()).slice(0,100));
+ if(target.size!==100)return log(detail+'，等待补足');
+ if(dry)return log(detail+'，试选 100 张，未发信');
+ log(detail+'，正在添加附件');
+ if(pages.length>1){
+  const first=one('.ant-pagination-item-1',modal);
+  check(first,'无法返回附件首页');
+  first.click();
+  await wait(()=>ready()&&rows()[0].dataset.rowKey===pages[0],'地图列表变化，重新核对');
+ }
+ for(let i=0;i<pages.length;i++){
+  await wait(ready,'无法读取附件列表');
+  const first=rows()[0].dataset.rowKey;
+  for(const row of rows()){
+   const box=one('input[type=checkbox]',row),key=row.dataset.rowKey;
+   if(!target.has(key)||!box||box.disabled||box.checked||batch.has(key)||txt(one('.tier-badge',row))!=='T'+tier)continue;
+   guard();
+   box.click();batch.add(key);
+   await wait(()=>txt(modal).includes('已选'+batch.size+'张'),'勾选数量不符，可能达到附件上限');
+  }
+  if(batch.size===100)break;
+  const next=nextButton();
+  if(!next||next.disabled)break;
+  next.click();await wait(()=>ready()&&rows()[0].dataset.rowKey!==first,'附件翻页失败');
+ }
+ if(batch.size!==100)return log(detail+'，实际选中 '+batch.size+'，库存变化，下轮重查');
+ button('确定',modal).click();
+ await wait(()=>!one('.ant-modal'),'附件未确认');
+ const field=receiver();
+ field.closest('.ant-select-selector').dispatchEvent(new doc.defaultView.MouseEvent('mousedown',{bubbles:true}));
+ fill(field,selfName);
+ const option=await wait(()=>all('.ant-select-item-option').find(x=>{
+  const label=x.innerText.trim();
+  return label===selfName||(label.startsWith(selfName)&&/^\s+Lv\.?\s*\d+$/i.test(label.slice(selfName.length)));
+ }),'未精确匹配当前角色');
+ check(field.getAttribute('aria-expanded')==='true','收件人候选列表未展开');
+ option.click();
+ await wait(()=>field.getAttribute('aria-expanded')==='false','候选项未选中');
+ title().focus();
+ const self=()=>{
+  const input=receiver();
+  return input===field && input.value===selfName &&
+   input.getAttribute('aria-expanded')==='false' &&
+   input.closest('.ant-select')?.classList.contains('ant-select-status-success');
+ };
+ await wait(self,'收件人姓名或表单验证未通过');
+ const subject='地图 T'+tier+' ×'+batch.size;
+ fill(title(),subject);fill(content(),subject);
+
+ 
+
+ const current=await queued();
+ check([...batch].every(x=>!current.has(x)),'队列发生变化');
+ const before=await count();
+ check(await identity()===id,'角色变化');
+ guard();
+ const attachments=all('.atlas-map-ref',title().closest('form')||doc);
+ check(self()&&clean()&&title().value===subject&&content().value===subject&&attachments.length===batch.size&&attachments.every(x=>txt(one('.tier-badge',x))==='T'+tier),'附件或收件人校验失败');
+ const send=button('发送',title().closest('form')||doc);
+ check(send,'发送按钮不可用');
+
+
+ if(before<=c.high)return log('库存回落，未发信');
+ guard();
+ check(get().on&&!get().pending,'已停止');
+ const ids=[...batch];
+ check(remaining(ids,await inventory())===100,'附件已变化');
+ guard();
+ check(self()&&await identity()===id,'收件人或角色变化');
+ guard();
+ const now=Date.now();
+ const p={id,ids,tier,due:now+c.min*60000};
+ save({pending:p,next:now+30000,msg:stamp('已准备提交，自动核对中')});
+ observed=p;observe(frame.contentWindow,p);
+ send.click();
+ let confirmed=false;
+ for(let i=0;i<32;i++){
+  await sleep(250);
+  guard();
+  const error=one('.ant-message-error,.ant-form-item-explain-error,.ant-notification-notice-error');
+  if(error){p.error=error.innerText.slice(0,220);save({pending:p});break}
+  if(empty()||one('.ant-message-success')||!title())break;
+  const dialog=one('.ant-modal-confirm,.ant-popconfirm');
+  if(dialog&&!confirmed&&/发送|寄送/.test(txt(dialog))&&dialog.innerText.includes(selfName)&&self()){
+   const ok=button('确定',dialog)||button('确认',dialog)||button('确认发送',dialog);
+   if(ok){confirmed=true;ok.click()}
+  }
+ }
+ await reconcile(p,id);
+}
+async function run(dry=false,setup=false){
+ if(!navigator.locks)return log('当前浏览器不支持多页互斥');
+ await navigator.locks.request(lockName,{ifAvailable:true},async lock=>{
+  if(!lock)return;
+  let c=get();
+  if(setup){
+   const [high,min,tier]=fields.map(x=>x.valueAsNumber);
+   if(![high,min,tier].every(Number.isInteger)||high<0||high>499||min<1||min>1440||tier<1||tier>17)return alert('总量 0～499，间隔 1～1440，阶级 1～17');
+   if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
+   if(!dry){
+    save({high,min,tier,on:true,next:0,version:crypto.randomUUID()});
+    c=get();
+   }else c={...c,high,min,tier};
+  }
+  if(!dry&&(!c.on||Date.now()<c.next))return;
+  version=c.version;
+  save({...(dry?{}:{next:Date.now()+c.min*60000}),msg:stamp('检查中…')});
+  try{
+   activeId=selfName=null;
+   const id=await identity();
+   guard();
+   if(c.pending)await reconcile(c.pending,id);
+   else await round(c,dry,id);
+  }
+  catch(e){
+   if(get().version===version){
+    const retry=get().pending?30000:c.min*60000;
+    save({...(dry?{}:{next:Date.now()+retry}),msg:stamp(e.message+(!dry?' · 将自动重试':''))});
+   }
+  }
+  finally{frame?.remove();frame=doc=null}
+ });
+}
+preview.onclick=()=>run(true,true);
+start.onclick=()=>run(false,true);
+stop.onclick=()=>save({on:false,version:crypto.randomUUID(),msg:stamp(get().pending?'已停，重启后自动核对':'已停止')});
+function tick(){const c=get();if(c.on&&Date.now()>=c.next)run()}
+setInterval(tick,15000);
+setTimeout(tick,3000);
+})();
