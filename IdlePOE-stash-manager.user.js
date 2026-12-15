@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         储藏装备管理
 // @namespace    fpoe.local.stash
-// @version      1.15
-// @description  装备与技能石仓库、多选原生批量通货/品质/丢弃、原生操作同步、拖动分类和高级查询
+// @version      1.15.1
+// @description  【基于他人脚本修改】装备与技能石仓库、多选原生批量通货/品质/丢弃、原生操作同步、拖动分类和高级查询
 // @match        https://poe.faith.wang/*
 // @run-at       document-idle
 // @grant        none
