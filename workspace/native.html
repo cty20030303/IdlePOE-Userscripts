@@ -1,0 +1,77 @@
+<!doctype html><meta charset="utf-8"><title>单页原生组件集成测试</title>
+<link rel="modulepreload" href="/assets/vue-core-test.js">
+<style>.container{max-width:100%}.main{display:flex}</style>
+<div id="report">等待</div><div id="app"></div>
+<script src="./assets/vue.global.prod.js"></script>
+<script src="./assets/vue-router.global.prod.js"></script>
+<script>
+const {createApp,h,provide,inject,onMounted,onUnmounted,ref,nextTick}=Vue;
+const {createRouter,createMemoryHistory,RouterView}=VueRouter;
+const character=ref('初始'),active=ref(0);
+let calls=0,disposed=0,first=true,complete;
+const Root={setup(){return ()=>h(RouterView)}};
+const Layout={setup(){provide('character',character);return ()=>h(RouterView)}};
+const Home={setup(){return ()=>h('div',{class:'container'},h('div',{class:'main'},[
+ h('div',{class:'character-card'},'概览'),
+ h('div',{class:'character-panels-host'},h('div',{class:'character-panels'},h('div',{role:'tablist'},'人物'))),
+ h('div',{class:'bottom'},[h('button',{role:'tab','aria-controls':'x-panel-backpack'},'背包'),
+ h('input',{placeholder:'地图筛选'}),h('button',{id:'query',onClick:()=>calls++},'查询')])
+]))}};
+const Battle={setup(){
+ const shared=inject('character');
+ if(shared!==character)throw Error('角色引用不同');
+ onMounted(()=>active.value++);
+ onUnmounted(()=>{active.value--;disposed++});
+ return ()=>h('div',{class:'container'},[
+   h('div',{class:'container'},h('div',{class:'battle-stage'},[
+     h('div',{class:'arena-panel'},[h('div',{class:'battle-arena'}),h('div',{class:'arena-footer'})]),
+     h('div',{class:'dps-panel'},shared.value)
+   ])),
+   h('button',{class:'log-toolbar',onClick:()=>shared.value='事件回传'},'滚动'),
+   h('div',{class:'log-canvas-wrapper'},h('canvas'))
+ ]);
+}};
+const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:Layout,children:[
+ {path:'',component:Home},{path:'battle',component:()=>first?new Promise(resolve=>{complete=resolve}):Promise.resolve(Battle)},
+ {path:'other',component:{render:()=>h('div','离开')}}
+]}]});
+const app=createApp(Root);app.use(router);
+const ready=router.isReady().then(()=>app.mount('#app'));
+</script>
+<script type="module">
+try{
+ await ready;
+ await import('./IdlePOE-workspaces.user.js');
+ const ui=document.querySelector('#ipoe-native').shadowRoot;
+ const hit=t=>{const b=[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t);if(!b)throw Error('缺少 '+t);b.click()};
+ const check=(v,msg)=>{if(!v)throw Error(msg)};
+ const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await nextTick()};
+ const input=document.querySelector('input');input.value='T16';
+ hit('◫ 工作区');hit('＋战斗');hit('关闭战斗');
+ first=false;complete(Battle);await settle();
+ check(active.value===0&&!document.querySelector('#ipoe-battle-root'),'异步取消');
+ // Wait explicitly for the component to mount before making assertions.
+ const loaded=()=>new Promise(resolve=>{
+   if(active.value)return resolve();
+   const stop=Vue.watch(active,n=>{if(n){stop();resolve()}});
+ });
+ hit('＋战斗');await loaded();await settle();
+ const stat=document.querySelector('.dps-panel'),canvas=document.querySelector('canvas');
+ check(stat?.textContent==='初始'&&active.value===1&&!ui.querySelector('iframe'),'单实例');
+ check(getComputedStyle(canvas.parentNode).visibility==='hidden','默认仅统计');
+ character.value='已更新';await nextTick();check(stat.textContent==='已更新','数据联动');
+ hit('战斗侧栏 · 战斗日志');
+ const log=document.querySelector('.log-toolbar');
+ check(getComputedStyle(log).display!=='none','显示日志');log.click();await nextTick();
+ check(character.value==='事件回传','原生事件');
+ const select=ui.querySelector('select');select.value='1';select.dispatchEvent(new Event('change'));
+ document.querySelector('#query').click();
+ check(calls===1&&input.value==='T16'&&stat.isConnected&&active.value===1&&disposed===0,'首页保留');
+ check(router.currentRoute.value.path==='/'&&canvas===document.querySelector('canvas'),'路由和画布未变');
+ hit('关闭战斗');await settle();check(active.value===0&&disposed===1,'卸载');
+ hit('＋战斗');await loaded();await settle();
+ await router.push('/other');await settle();
+ check(active.value===0&&disposed===2&&!document.querySelector('#ipoe-battle-root'),'导航时释放');
+ document.querySelector('#report').textContent='通过 · 同一页面 Vue 挂载与卸载';
+}catch(e){document.querySelector('#report').textContent='失败 '+e.stack}
+</script>
