@@ -17,7 +17,9 @@ const Home={setup(){return ()=>h('div',{class:'container'},h('div',{class:'main'
  h('div',{class:'bottom'},[h('button',{role:'tab','aria-controls':'x-panel-backpack'},'背包'),
  h('input',{placeholder:'地图筛选'}),h('button',{id:'query',onClick:()=>calls++},'查询')])
 ]))}};
-const Battle={setup(){
+const Battle={mounted(){
+ if(this.$router!==router || this.$route.path!=='/')throw Error('路由上下文未继承');
+},setup(){
  const shared=inject('character');
  if(shared!==character)throw Error('角色引用不同');
  onMounted(()=>active.value++);
