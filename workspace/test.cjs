@@ -21,3 +21,21 @@ test('无请求、模拟点击、复制或重建物品列表',()=>{
   const code=require('node:fs').readFileSync(__dirname+'/IdlePOE-workspaces.user.js','utf8');
   assert.doesNotMatch(code,/fetch\(|XMLHttpRequest|\.click\(|cloneNode|innerHTML|sessionStorage|\/api\//);
 });
+test('战斗区三套预设互相独立，保留旧首页格式',()=>{
+  const battle=initial(true),home=initial();
+  assert.deepEqual(battle.spaces.map(columns),[[1,2],[2],[2]]);
+  assert.deepEqual(battle.spaces[1].hidden,[0,1,3,4]);
+  assert.deepEqual(battle.spaces[2].hidden,[0,1,3]);
+  battle.spaces[1].windows[2]={x:40,y:60,w:400,h:300};
+  assert.equal(battle.spaces[0].windows[2],null);
+  assert.deepEqual(decode(JSON.stringify(battle),5),battle);
+  assert.deepEqual(decode(JSON.stringify(home)),home);
+  assert.throws(()=>decode(JSON.stringify(home),5));
+  assert.throws(()=>decode(JSON.stringify(battle)));
+});
+test('拒绝所有战斗区域均隐藏和重复编号',()=>{
+  for(const hidden of [[0,1,2,3,4],[2,2],[5]]){
+    const data=initial(true);data.spaces[0].hidden=hidden;
+    assert.throws(()=>decode(JSON.stringify(data),5));
+  }
+});
