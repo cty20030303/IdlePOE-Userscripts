@@ -39,3 +39,14 @@ test('拒绝所有战斗区域均隐藏和重复编号',()=>{
     assert.throws(()=>decode(JSON.stringify(data),5));
   }
 });
+test('侧栏选项按工作区保存，不保存自动启动许可',()=>{
+  const state=initial();
+  state.spaces[0].companion={parts:[2,3,4],width:420};
+  const next=decode(JSON.stringify(state));
+  assert.deepEqual(next.spaces[0].companion,{parts:[2,3,4],width:420});
+  assert.equal(next.spaces[1].companion,undefined);
+  for(const bad of [{width:400,parts:[]},{width:410,parts:[6]},{width:850,parts:[1]}]){
+    next.spaces[0].companion=bad;
+    assert.throws(()=>decode(JSON.stringify(next)));
+  }
+});
