@@ -242,7 +242,9 @@
       Object.assign(app._context.components,root._context.components);
       Object.assign(app._context.directives,root._context.directives);
       app._context.provides=Object.create(provides);
-      app.config.globalProperties=Object.create(root.config.globalProperties);
+      // Vue looks up global properties as own keys. Preserve the live $route getter.
+      Object.defineProperties(app.config.globalProperties,
+        Object.getOwnPropertyDescriptors(root.config.globalProperties));
       app.config.errorHandler=()=>queueMicrotask(()=>failSide(session,'原生战斗组件运行异常'));
       session.app=app;
       app.mount(session.mount);
