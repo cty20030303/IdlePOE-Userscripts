@@ -51,6 +51,36 @@ try {
    check(stats.getBoundingClientRect().right<=inventory.getBoundingClientRect().left,'并排');
    hit('互换');check(stats.getBoundingClientRect().left>=inventory.getBoundingClientRect().right,'互换');
  }
+ // The HTTP fixture serves /battle/ as an independent document.
+ if(location.port){
+   const originalConfirm=window.confirm;
+   window.confirm=()=>false;
+   hit('＋战斗');check(!ui.querySelector('iframe'),'取消不加载');
+   window.confirm=()=>true;
+   const interval=window.setInterval;
+   let poll;
+   window.setInterval=(fn,delay)=>{poll=fn;return interval(fn,delay)};
+   hit('＋战斗');
+   const child=ui.querySelector('iframe');
+   await new Promise(resolve=>child.addEventListener('load',resolve,{once:true}));
+   const other=child.contentDocument,stat=other.querySelector('.dps-panel');
+   const shown=selector=>{
+     const c=child.contentWindow.getComputedStyle(other.querySelector(selector));
+     return c.display!=='none'&&c.visibility!=='hidden';
+   };
+   check(shown('.dps-panel')&&!shown('.battle-arena')&&!shown('.log-toolbar'),'默认统计');
+   check(main.getBoundingClientRect().right<=child.getBoundingClientRect().left,'侧栏不遮挡主区');
+   stat.textContent='DPS 2';poll();live();
+   check(ui.querySelector('.side span').textContent==='统计有更新','统计更新');
+   hit('战斗侧栏 · 战斗日志');hit('战斗侧栏 · 战斗动画');
+   check(shown('.log-toolbar')&&shown('.battle-arena'),'组合原生战斗内容');
+   other.querySelector('button').click();
+   check(other.querySelector('button').textContent==='继续日志滚动','内嵌页原生事件');
+   change(1);check(!shown('.log-toolbar'),'独立工作区');
+   change(0);check(shown('.log-toolbar')&&child.contentDocument===other&&stat.isConnected&&ui.querySelectorAll('iframe').length===1,'单实例');
+   hit('关闭战斗');check(!child.isConnected&&!ui.querySelector('iframe'),'释放内嵌页');
+   window.setInterval=interval;window.confirm=originalConfirm;
+ }
  hit('浮动物品与冒险');live();
  check(getComputedStyle(inventory).position==='fixed','浮动');
  hit('放大');hit('还原');hit('归位');live();
