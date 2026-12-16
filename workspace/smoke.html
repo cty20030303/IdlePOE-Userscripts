@@ -38,6 +38,7 @@ try {
  const ui=document.querySelector('#ipoe-native').shadowRoot;
  const hit=t=>[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t).click();
  const check=(v,msg)=>{if(!v)throw Error(msg)};
+ const change=i=>{const s=ui.querySelector('select');s.value=i;s.dispatchEvent(new Event('change'))};
  const inventory=document.querySelector('.bottom'),stats=main.children[1];
  const live=()=>{
    check(item===document.querySelector('.rare')&&item.parentNode===original&&main.contains(item),'节点被替换');
@@ -85,7 +86,6 @@ try {
  check(getComputedStyle(inventory).position==='fixed','浮动');
  hit('放大');hit('还原');hit('归位');live();
  hit('锁定');check(ui.querySelector('[title="浮动物品与冒险"]').disabled,'锁定');hit('解锁');
- const change=i=>{const s=ui.querySelector('select');s.value=i;s.dispatchEvent(new Event('change'))};
  change(1);check(getComputedStyle(stats).display==='none','收起');live();
  change(0);live();hit('原版');live();
  check(getComputedStyle(main).display==='flex','恢复布局');
@@ -124,6 +124,9 @@ try {
  hit('原版');check([arena,logs,toolbar,dps].every(visible),'返回原版');
  window.requestAnimationFrame=frame;
  document.querySelector('#report').textContent='通过 · 原位布局与事件';
-}catch(e){document.querySelector('#report').textContent='失败 '+e.stack}
+}catch(e){
+ document.querySelector('#report').textContent='失败 '+e.stack;
+ const error=new Image();error.src='/fixture-failed?message='+encodeURIComponent(e.message);
+}
 })();
 </script>
