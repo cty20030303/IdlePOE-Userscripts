@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.4.0
-// @description  首页可并排打开原生战斗页，自选统计、动画、状态、光环和日志
+// @version      0.5.0
+// @description  单页复用原生战斗组件，自选统计、动画、状态、光环和日志
 // @match        https://poe.faith.wang/*
 // @grant        none
 // @noframes
@@ -49,12 +49,12 @@
     return visible;
   }
   if(typeof document==='undefined'){
-    module.exports={decode,fit,columns,initial};return;
+    module.exports={decode,fit,columns,initial,resolveBattle,inheritedContext};return;
   }
   if(window.top!==window||document.getElementById('ipoe-native'))return;
-  // Keep all React-owned nodes and their parents intact.
+  // Keep all Vue-owned nodes and their parents intact.
   function locateBattle(){
-    const stage=document.querySelector('.battle-stage');
+    const stage=document.querySelector('.battle-stage:not(#ipoe-native *)');
     const outer=stage?.parentElement?.parentElement;
     const arena=stage?.querySelector(':scope > .arena-panel');
     if(!arena || !outer?.matches('.container'))return null;
@@ -120,8 +120,6 @@
     .sideRow{display:flex;gap:4px;padding:6px;align-items:center;background:#19222c;flex-wrap:wrap}
     .sideRow span{flex:1;color:#87cebb;text-align:right;padding-right:6px}
     .sideRow input{min-width:48px;flex:1}
-    .side iframe{border:0;width:100%;min-height:0;flex:1;background:#141414}
-    .side a{color:#87cebb;padding:12px}
     .pair{display:flex;gap:1px}.pair button+button{padding:3px}
   `;
   const controls=document.createElement('div');ui.append(theme,controls);
@@ -133,106 +131,178 @@
     const b=add(parent,'button',label);b.disabled=disabled;b.title=title;
     b.onclick=()=>{fn();save();render();};return b;
   }
-  // This host survives toolbar renders. Never persist permission to open a second game.
+  // Keep one live component across home layout changes.
   let side=null;
   const sideWidth=()=>Math.min(current().companion?.width??410,Math.max(320,Math.floor(innerWidth*.48)),innerWidth);
   const reserve=()=>side&&innerWidth>=960?sideWidth()+12:0;
+  // Resolve only the game's public, ordinary battle route, without navigating.
+  async function resolveBattle(router){
+    const target=router.resolve('/battle');
+    const record=target.matched?.at(-1);
+    if(target.path!=='/battle'||record?.path!=='/battle'||record.redirect||
+       target.matched.some(r=>r.meta?.requiresAdmin||r.meta?.requiresSponsor))
+      throw Error('无法确认普通战斗路由');
+    let view=record.components?.default;
+    // Vue Router replaces lazy loaders with resolved components after first visit.
+    if(typeof view==='function'&&!view.displayName&&!view.props&&!view.__vccOpts){
+      if(view.length!==0)throw Error('无法识别战斗加载器');
+      view=await view();
+    }
+    view=view?.default??view;
+    if(!view||typeof view!=='object'||(!view.setup&&!view.render&&!view.__vccOpts))
+      throw Error('战斗组件格式已变化');
+    return view;
+  }
+  async function vueFactory(){
+    // Reuse the same hashed module already requested by the page.
+    const urls=new Set([...document.querySelectorAll('link[rel=modulepreload]')].map(l=>l.href));
+    for(const entry of performance.getEntriesByType('resource'))urls.add(entry.name);
+    for(const url of urls){
+      const asset=new URL(url,location.href);
+      if(asset.origin!==location.origin||!/^\/assets\/vue-core[-.\w]*\.js$/.test(asset.pathname))continue;
+      const mod=await import(asset.href);
+      const factory=mod.createApp??Object.values(mod).find(v=>typeof v==='function'&&
+        /\.createApp\(/.test(Function.prototype.toString.call(v)));
+      if(typeof factory==='function')return factory;
+    }
+    throw Error('未识别本站 Vue 运行时');
+  }
+  function inheritedContext(root,router){
+    const current=router.currentRoute.value;
+    if(current.path!=='/')throw Error('请先返回首页');
+    // The Home route owns character and shared providers. Do not copy character data.
+    for(const record of current.matched){
+      const owner=record.instances?.default?.$;
+      if(owner?.provides?.character&&!owner.isUnmounted)return owner.provides;
+    }
+    if(root._context.provides?.character)return root._context.provides;
+    const seen=new Set();
+    function visit(v){
+      if(!v||typeof v!=='object'||seen.has(v))return;
+      seen.add(v);
+      const instance=v.component;
+      if(instance?.isUnmounted)return;
+      if(instance?.provides?.character)return instance.provides;
+      const found=visit(instance?.subTree)||visit(v.suspense?.activeBranch);
+      if(found)return found;
+      if(Array.isArray(v.children))for(const item of v.children){
+        const context=visit(item);if(context)return context;
+      }
+    }
+    const provides=visit(root._container?._vnode);
+    if(!provides)throw Error('未找到角色上下文');
+    return provides;
+  }
+  function release(session){
+    clearInterval(session.timer);clearTimeout(session.timeout);
+    session.off?.();session.off=null;
+    const app=session.app;session.app=null;
+    try{app?.unmount();}catch{console.warn('战斗面板卸载异常，请刷新页面');}
+    session.mount.remove();session.style.remove();
+  }
   function stopSide(){
-    if(!side)return;
-    clearInterval(side.timer);
-    side.frame.onload=null;
-    side.box.remove();
-    side=null;
+    const session=side;if(!session)return;
+    side=null;release(session);session.box.remove();
+  }
+  function failSide(session,message){
+    if(side!==session||session.failed)return;
+    session.failed=true;release(session);
+    session.status.textContent=message;
+    session.opts.replaceChildren();
+    const hint=add(session.box,'div','请关闭侧栏后使用原生战斗日志。未打开其他页面。','sideRow');
+    hint.setAttribute('role','alert');
+  }
+  function readStats(session){
+    if(side!==session||session.failed)return;
+    const text=session.mount.querySelector('.battle-stage > .dps-panel')?.textContent;
+    if(!text){
+      session.text=null;session.last=0;
+      session.status.textContent=session.mount.querySelector('.log-canvas-wrapper')?'等待战斗统计':'等待原生组件';
+      return;
+    }
+    if(session.text!==null&&text!==session.text)session.last=Date.now();
+    session.text=text;
+    const age=Math.floor((Date.now()-session.last)/1000);
+    session.status.textContent=!session.last?'已加载 · 等待数值变化':age<3?'统计有更新':'上次变化 '+age+' 秒前';
+  }
+  async function mountBattle(session){
+    const root=document.querySelector('#app')?.__vue_app__;
+    const router=root?.config?.globalProperties?.$router;
+    if(!router?.resolve||!router.afterEach)return failSide(session,'未识别游戏路由');
+    try{
+      session.off=router.afterEach((to,from,failure)=>{
+        if(!failure&&to.path!=='/'&&side===session){stopSide();render();}
+      });
+      const [view,factory]=await Promise.all([resolveBattle(router),vueFactory()]);
+      if(side!==session||session.failed||!session.mount.isConnected)return;
+      const provides=inheritedContext(root,router);
+      const app=factory(view);
+      if(!app?.mount||app.version!==root.version)throw Error('运行时版本不匹配');
+      // A component root only. Never install another router, store, or game shell.
+      Object.assign(app._context.components,root._context.components);
+      Object.assign(app._context.directives,root._context.directives);
+      app._context.provides=Object.create(provides);
+      app.config.globalProperties=Object.create(root.config.globalProperties);
+      app.config.errorHandler=()=>queueMicrotask(()=>failSide(session,'原生战斗组件运行异常'));
+      session.app=app;
+      app.mount(session.mount);
+      if(side!==session)return;
+      readStats(session);
+      session.timer=setInterval(()=>readStats(session),1000);
+      session.timeout=setTimeout(()=>{
+        if(!session.mount.querySelector('.battle-stage,.log-canvas-wrapper'))failSide(session,'未出现战斗区域');
+      },15000);
+    }catch(e){
+      failSide(session,/^(未识别|未找到|无法|请先|战斗组件|运行时)/.test(e.message)?e.message:'加载战斗组件失败');
+    }
   }
   function toggleSide(){
     if(side){stopSide();return;}
-    if(!confirm('会额外加载一个同账号的原生战斗页。允许在子页面运行的其他助手可能重复启动，请先停用有此风险的自动任务。现在打开？'))return;
     current().companion??=companion();
     const box=add(ui,'aside','','side');
     const row=add(box,'div','','sideRow');
-    add(row,'strong','实时战斗');
-    const status=add(row,'span','连接中…');
+    add(row,'strong','原生战斗');
+    const status=add(row,'span','加载中…');
     button(row,'×',stopSide,false,'关闭战斗侧栏');
     const opts=add(box,'div','','sideRow');
-    const frame=document.createElement('iframe');
-    frame.title='IdlePOE 原生战斗';
-    const session=side={box,row,opts,frame,status,doc:null,style:null,started:Date.now(),text:null,last:0};
-    frame.onload=()=>checkSide(session);
-    frame.src='/battle';
-    box.append(frame);
-    session.timer=setInterval(()=>checkSide(session),1000);
-  }
-  function checkSide(session){
-    if(!session||side!==session)return;
-    const {frame,status}=session;
-    const elapsed=(Date.now()-session.started)/1000;
-    const fail=message=>{
-      status.textContent=message;
-      frame.hidden=true;
-      clearInterval(session.timer);
-      frame.onload=null;
-      frame.remove();
-      if(!session.box.querySelector('a')){
-        const link=add(session.box,'a','单独打开原生战斗页');
-        link.href='/battle';link.target='_blank';link.rel='noopener';
-      }
-    };
-    try{
-      const doc=frame.contentDocument;
-      if(!doc || doc.URL==='about:blank'){
-        if(elapsed>15)fail('未能内嵌，请关闭后重试');
-        return;
-      }
-      if(doc.location.origin!==location.origin||!/^\/battle\/?$/.test(doc.location.pathname)){
-        fail('战斗页已跳转，请检查登录');return;
-      }
-      if(session.doc!==doc){
-        session.doc=doc;session.text=null;session.last=0;
-        session.style=doc.createElement('style');doc.head.append(session.style);
-        updateSideStyle();
-      }
-      const stats=doc.querySelector('.battle-stage > .dps-panel');
-      if(!stats){
-        session.text=null;session.last=0;
-        status.textContent=doc.querySelector('.log-canvas-wrapper')?'等待战斗统计':elapsed>15?'未检测到战斗，请检查登录':'加载中…';
-        return;
-      }
-      const text=stats.textContent;
-      if(session.text!==null&&text!==session.text)session.last=Date.now();
-      session.text=text;
-      const age=Math.floor((Date.now()-session.last)/1000);
-      status.textContent=!session.last?'已加载 · 等待数值变化':age<3?'统计有更新':'上次变化 '+age+' 秒前';
-    }catch{fail('无法访问内嵌页面');}
+    // Project the light DOM into the sidebar so the game's original CSS still applies.
+    const slot=add(box,'slot');slot.name='battle';
+    const mount=add(host,'div');mount.id='ipoe-battle-root';mount.slot='battle';
+    const style=add(document.head,'style');
+    const session=side={box,opts,mount,style,status,text:null,last:0};
+    mountBattle(session);
   }
   function updateSideStyle(){
-    if(!side?.style)return;
+    if(!side?.style||side.failed)return;
     const shown=current().companion.parts;
-    const hide=(i,selector)=>shown.includes(i)?'':selector+'{display:none!important}';
-    side.style.textContent=`
-      body{overflow:auto!important}
-      .wrapper{height:100vh!important;overflow:auto!important}
-      .wrapper>.container{max-width:none!important;width:100%!important;padding:4px!important;box-sizing:border-box}
-      .container:has(>.battle-stage){padding:0!important;overflow:visible!important}
-      .battle-stage{display:flex!important;flex-direction:column!important;align-items:stretch!important;gap:6px!important}
-      .battle-stage>.arena-panel{display:contents!important}
-      .battle-stage .arena-header{flex-wrap:wrap!important}
-      .battle-stage .battle-arena{align-self:center}
-      .battle-stage .arena-footer{flex-wrap:wrap!important;order:3}
-      .battle-stage>.dps-panel{width:100%!important;min-width:0!important;box-sizing:border-box;order:2}
-      .battle-stage .dps-card{min-width:0!important;overflow-wrap:anywhere}
-      .log-canvas-wrapper{max-width:100%}
-      [role=menu],.wrapper~footer{display:none!important}
-      ${hide(0,'.auras-bar')}
-      ${hide(2,'.battle-stage>.dps-panel')}
-      ${hide(3,'.battle-stage .arena-footer')}
-      ${hide(4,'.log-toolbar')}
-      ${[1,4].filter(i=>!shown.includes(i)).map(i=>(i===1?'.battle-stage .battle-arena,.battle-stage .arena-header':'.log-canvas-wrapper')+
-        '{position:fixed!important;visibility:hidden!important;pointer-events:none!important;left:-200vw!important;top:0!important;width:90vw!important}').join('')}
-    `;
+    const scope='#ipoe-battle-root';
+    const rules=[
+      scope+'{min-width:0;min-height:0;flex:1;overflow:auto;background:#141414}',
+      scope+' .container{max-width:100%!important;width:100%!important;height:auto!important;padding:4px!important;box-sizing:border-box}',
+      scope+' .battle-stage{display:flex!important;flex-direction:column!important;align-items:stretch!important;gap:6px!important}',
+      scope+' .battle-stage>.arena-panel{display:contents!important}',
+      scope+' .arena-header{flex-wrap:wrap!important}',
+      scope+' .battle-arena{align-self:center}',
+      scope+' .arena-footer{flex-wrap:wrap!important;order:3}',
+      scope+' .dps-panel{width:100%!important;min-width:0!important;box-sizing:border-box;order:2}',
+      scope+' .dps-card{min-width:0!important;overflow-wrap:anywhere}',
+      scope+' .log-canvas-wrapper{max-width:100%}'
+    ];
+    ['.auras-bar','.battle-arena,.arena-header','.dps-panel','.arena-footer','.log-toolbar,.log-canvas-wrapper'].forEach((group,i)=>{
+      if(shown.includes(i))return;
+      for(const selector of group.split(',')){
+        const canvas=selector==='.battle-arena'||selector==='.log-canvas-wrapper';
+        rules.push(scope+' '+selector+(canvas?
+          '{position:fixed!important;visibility:hidden!important;pointer-events:none!important;left:-200vw!important;top:0!important;width:410px!important}':
+          '{display:none!important}'));
+      }
+    });
+    side.style.textContent=rules.join('\n');
   }
   function renderSide(){
     if(!side)return;
     if(!nodes||battle||!data.enabled){stopSide();return;}
+    if(side.failed)return;
     const s=current(),config=s.companion??=companion();
     const {box,opts}=side;
     box.style.width=sideWidth()+'px';
