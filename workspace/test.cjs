@@ -50,3 +50,34 @@ test('侧栏选项按工作区保存，不保存自动启动许可',()=>{
     assert.throws(()=>decode(JSON.stringify(next)));
   }
 });
+const {resolveBattle,inheritedContext}=require('./IdlePOE-workspaces.user.js');
+test('普通战斗路由支持首次加载、已解析组件和模块导出',async()=>{
+  const component={setup(){}};
+  for(const view of [component,async()=>component,async()=>({default:component})]){
+    const router={resolve:path=>({path,matched:[{path,components:{default:view}}]})};
+    assert.equal(await resolveBattle(router),component);
+  }
+});
+test('不加载重定向、受限或未知路由',async()=>{
+  let calls=0;
+  for(const extra of [{path:'/missing'},{redirect:'/'},{meta:{requiresAdmin:true}},{meta:{requiresSponsor:true}}]){
+    const router={resolve:path=>({path,matched:[{path,...extra,components:{default:()=>calls++}}]})};
+    await assert.rejects(resolveBattle(router));
+  }
+  assert.equal(calls,0);
+});
+test('沿用页面注入，缺失角色或离开首页则拒绝挂载',()=>{
+  const provides={character:{value:{}}};
+  const root={_context:{provides:{}}};
+  const current={path:'/',matched:[{instances:{default:{$:{provides}}}}]};
+  const router={currentRoute:{value:current}};
+  assert.equal(inheritedContext(root,router),provides);
+  current.path='/battle';assert.throws(()=>inheritedContext(root,router));
+  current.path='/';current.matched=[];assert.throws(()=>inheritedContext(root,router));
+  root._container={_vnode:{component:{provides}}};
+  assert.equal(inheritedContext(root,router),provides);
+});
+test('无额外网页、全局路由安装或自行建立的战斗连接',()=>{
+  const code=require('node:fs').readFileSync(__dirname+'/IdlePOE-workspaces.user.js','utf8');
+  assert.doesNotMatch(code,/iframe|window\.open\(|\.use\(router|new (WebSocket|EventSource)|router\.(push|replace)\(/);
+});
