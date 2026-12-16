@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>工作区交互测试</title>
+<style>body{background:#101720;color:#deedf2;font:16px system-ui;margin:0}main{padding:36px}p{color:#90b6c5}</style>
+<main><h2>多工作区 · 本地测试</h2><p>此处代表原游戏。所有查询使用模拟数据。</p><div id="report">正在检查…</div></main>
+<script>
+if(!['localhost','127.0.0.1'].includes(location.hostname))throw Error('请在本机测试');
+for(const name of ['localStorage','sessionStorage']){
+ const store=new Map();
+ Object.defineProperty(window,name,{value:{setItem:(k,v)=>store.set(k,v),getItem:k=>store.get(k),removeItem:k=>store.delete(k)}});
+}
+localStorage.setItem('character_id','workspace-fixture');
+localStorage.removeItem('idlepoe.workspace.v1.workspace-fixture');
+sessionStorage.setItem('token','fixture');
+window.fetch=async(path,options)=>{
+ if(options.method && options.method!=='GET')throw Error('禁止写入');
+ const name=path.includes('atlas')?'异界地图':path.includes('storage')?'仓库':path.includes('skillstones')?'技能石':'背包';
+ const items=Array.from({length:30},(_,i)=>({name:name+' · '+(i+1),level:i+1}));
+ return {ok:true,json:async()=>({success:true,data:{items,maps:items,total:95}})};
+};
+</script>
+<script src="IdlePOE-workspaces.user.js"></script>
+<script>
+(async()=>{
+ const root=document.querySelector('#ipoe-desk').shadowRoot, one=s=>root.querySelector(s);
+ const tick=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();await Promise.resolve()};
+ const hit=label=>[...root.querySelectorAll('button')].find(e=>e.textContent===label||e.title===label).click();
+ const check=(ok,label)=>{if(!ok)throw Error(label)};
+ const change=i=>{one('select').selectedIndex=i;one('select').dispatchEvent(new Event('change'))};
+ const drag=(node,x,y)=>{
+   const b=node.getBoundingClientRect();
+   node.dispatchEvent(new PointerEvent('pointerdown',{clientX:b.x+6,clientY:b.y+6,bubbles:true}));
+   for(const type of ['pointermove','pointerup'])window.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:y}));
+ };
+ if(one('.launch'))hit('◫ 工作区');
+ change(0);await tick();
+ check(one('.item').textContent.includes('异界地图'),'地图');
+ hit('＋背包');await tick();one('.float [title=下一页]').click();await tick();
+ const q=one('.float input');q.value='背包 · 2';q.dispatchEvent(new Event('input'));
+ change(1);await tick();check(!one('input').value,'独立筛选');
+ change(0);await tick();check(one('.float input').value==='背包 · 2'&&one('.float .foot').textContent.includes('2 页'),'恢复');
+ const r=one('.rail .leaf').getBoundingClientRect();
+ drag(one('.float .on'),r.x+r.width/2,r.y+r.height/2);
+ check(!one('.float')&&one('.rail .on').textContent==='背包','合并');
+ drag(one('.rail .on'),100,180);check(one('.float'),'拆出');
+ hit('停靠在右栏');check(one('.rail .split'),'停靠');
+ hit('锁定');check(one('.bar .spacer').nextSibling.nextSibling.disabled,'锁定');
+ hit('解锁');hit('最大化');hit('还原');hit('关闭当前标签');
+ hit('返回原版');check(!one('.bar'),'退出');hit('◫ 工作区');
+ localStorage.removeItem('idlepoe.workspace.v1.workspace-fixture');
+ document.querySelector('#report').textContent='通过 · 读取、分页、筛选、切换、合并、拆出、停靠、锁定、还原和退出';
+})().catch(e=>document.querySelector('#report').textContent='失败 '+e.stack);
+</script></html>
