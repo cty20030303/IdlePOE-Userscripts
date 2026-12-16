@@ -3,6 +3,19 @@
 .main{display:flex;flex-direction:column}.bottom{display:flex}
 .ant-card{border:1px solid #ddd}.rare{color:rgb(200,140,70)}
 </style>
+<template id="battle-template">
+<div class="container">
+  <div class="container"><div class="battle-stage">
+    <div class="arena-panel"><div class="arena-header">实时战斗</div>
+      <div class="battle-arena"><canvas></canvas></div><div class="arena-footer">状态</div>
+    </div>
+    <div class="dps-panel">伤害</div>
+  </div></div>
+  <div class="auras-bar">光环</div>
+  <div class="log-toolbar"><button>暂停日志滚动</button></div>
+  <div class="log-canvas-wrapper"><canvas></canvas><div class="log-canvas-overlay"></div></div>
+</div>
+</template>
 <div id="report">等待</div>
 <div class="container"><div class="main">
   <div class="character-card ant-card">概览</div>
@@ -20,6 +33,7 @@ field.value='已输入';item.onmouseover=()=>item.title='详情';
 </script>
 <script src="IdlePOE-workspaces.user.js"></script>
 <script>
+(async()=>{
 try {
  const ui=document.querySelector('#ipoe-native').shadowRoot;
  const hit=t=>[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t).click();
@@ -45,6 +59,41 @@ try {
  change(1);check(getComputedStyle(stats).display==='none','收起');live();
  change(0);live();hit('原版');live();
  check(getComputedStyle(main).display==='flex','恢复布局');
+ const frame=window.requestAnimationFrame;
+ window.requestAnimationFrame=fn=>queueMicrotask(fn);
+ const settle=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();};
+ const home=main.parentNode;
+ const page=document.querySelector('#battle-template').content.firstElementChild;
+ home.replaceWith(page);await settle();
+ const arena=page.querySelector('.battle-arena'),dps=page.querySelector('.dps-panel');
+ const logs=page.querySelector('.log-canvas-wrapper'),toolbar=page.querySelector('.log-toolbar');
+ const canvas=arena.querySelector('canvas'),logCanvas=logs.querySelector('canvas');
+ const visible=n=>getComputedStyle(n).visibility!=='hidden'&&getComputedStyle(n).display!=='none';
+ let switches=0;
+ page.addEventListener('click',e=>{if(e.target===toolbar.firstElementChild)switches++});
+ hit('◫ 战斗工作区');
+ check(ui.querySelector('select').options.length===3,'战斗预设');
+ if(innerWidth>=900){
+   check(arena.getBoundingClientRect().right<=dps.getBoundingClientRect().left,'动画统计并排');
+   hit('互换');check(dps.getBoundingClientRect().right<=arena.getBoundingClientRect().left,'战斗互换');
+ }
+ hit('浮动战斗动画');check(getComputedStyle(arena).position==='fixed','动画浮动');hit('归位');
+ hit('显示或收起战斗动画');check(!visible(arena)&&visible(dps),'单独隐藏动画');
+ change(1);check(!visible(arena)&&visible(dps)&&!visible(logs)&&!visible(toolbar),'仅看统计');
+ hit('浮动伤害统计');
+ dps.textContent='更新后的统计';await settle();
+ check(getComputedStyle(dps).position==='fixed'&&dps===page.querySelector('.dps-panel'),'刷新后保留统计窗');
+ change(2);hit('浮动战斗日志');
+ check([toolbar,logs].every(e=>visible(e)&&getComputedStyle(e).position==='fixed'),'日志联动');
+ toolbar.firstElementChild.click();check(switches===1,'原生开关事件');
+ check(logCanvas===logs.firstElementChild&&canvas===arena.firstElementChild,'画布未替换');
+ page.replaceWith(home);await settle();live();
+ check(!!ui.querySelector('.open')&&!page.querySelector('[data-ipoe-native]'),'首页独立与清理');
+ home.replaceWith(page);await settle();
+ check(ui.querySelector('select').value==='2'&&getComputedStyle(logs).position==='fixed','返回战斗恢复');
+ hit('原版');check([arena,logs,toolbar,dps].every(visible),'返回原版');
+ window.requestAnimationFrame=frame;
  document.querySelector('#report').textContent='通过 · 原位布局与事件';
 }catch(e){document.querySelector('#report').textContent='失败 '+e.stack}
+})();
 </script>
