@@ -74,6 +74,10 @@ try{
  const stat=document.querySelector('.dps-panel'),canvas=document.querySelector('canvas');
  check(stat?.textContent==='初始'&&active.value===1&&!ui.querySelector('iframe'),'单实例');
  check(getComputedStyle(canvas.parentNode).visibility==='hidden','默认仅统计');
+ hit('固定战斗侧栏');hit('折叠战斗侧栏');await settle();
+ check(ui.querySelector('.side.folded')&&active.value===1&&stat.isConnected,'侧栏折叠保留实例');
+ hit('展开');await settle();
+ check(!ui.querySelector('.side.folded')&&active.value===1&&disposed===0,'展开不重建');
  character.value='已更新';await nextTick();check(stat.textContent==='已更新','数据联动');
  hit('战斗侧栏 · 战斗日志');
  const log=document.querySelector('.log-toolbar');

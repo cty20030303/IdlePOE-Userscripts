@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.7.4
+// @version      0.8.0
 // @description  物品与冒险子页浮窗、多级菜单、原生异界地图五区拆分、刷图队列与装置配置同屏、战斗侧栏
 // @match        https://poe.faith.wang/*
 // @grant        none
@@ -129,7 +129,16 @@
     .sideRow{display:flex;gap:4px;padding:6px;align-items:center;background:#19222c;flex-wrap:wrap}
     .sideRow span{flex:1;color:#87cebb;text-align:right;padding-right:6px}
     .sideRow input{min-width:48px;flex:1}
-    .menu{position:fixed;left:8px;bottom:54px;z-index:906;width:310px;max-width:calc(100vw - 16px);
+    .bar{left:4px;bottom:auto;top:50%;transform:translateY(-50%);flex-direction:column;max-height:94dvh;width:64px;gap:4px;padding:4px}
+    .bar button{width:100%;height:46px;flex-shrink:0;border-color:transparent;background:transparent}
+    .bar button:hover{background:#284353}
+    .bar button[aria-expanded=true]{background:#87cebb;color:#102529}
+    .title span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+    .title button{padding:3px 5px}
+    .waiting{position:fixed;background:#17212b;color:#d4e2ec;padding:12px;font:13px system-ui;overflow:auto}
+    .side.folded{bottom:auto}
+    .side.folded>:not(:first-child){display:none!important}
+    .menu{position:fixed;left:72px;top:50%;transform:translateY(-50%);z-index:906;width:310px;max-width:calc(100vw - 78px);
       max-height:calc(100dvh - 62px);overflow:auto;background:#17212b;border:1px solid #477466;
       border-radius:9px;box-shadow:0 6px 24px #0008;padding:7px;font:13px/1.5 system-ui;color:#d4e2ec}
     .menu:not([hidden]){display:grid;gap:5px}
@@ -139,7 +148,7 @@
     .pair button:first-child{flex:1;min-width:0;text-align:left;white-space:normal}
     .pair button:last-child{min-width:30px}
     .menu small{display:block;padding:6px;color:#b7c5d0}
-    .bar button{padding-inline:clamp(2px,1vw,7px)}
+    .bar button{padding-inline:1px}
     @media(max-width:300px){.bar{gap:2px;font-size:11px}}
   `;
   const controls=document.createElement('div');ui.append(theme,controls);
@@ -154,7 +163,7 @@
   // Keep one live component across home layout changes.
   let side=null;
   const sideWidth=()=>Math.min(current().companion?.width??410,Math.max(320,Math.floor(innerWidth*.48)),innerWidth);
-  const reserve=()=>side&&innerWidth>=960?sideWidth()+12:0;
+  const reserve=()=>side&&!current().companion?.fold&&innerWidth>=960?sideWidth()+12:0;
   // Resolve only the game's public, ordinary battle route, without navigating.
   async function resolveBattle(router){
     const target=router.resolve('/battle');
@@ -285,13 +294,15 @@
     const row=add(box,'div','','sideRow');
     add(row,'strong','原生战斗');
     const status=add(row,'span','加载中…');
+    const pin=button(row,'Pin',()=>{const c=current().companion;c.pin=!c.pin;},false,'固定战斗侧栏');
+    const fold=button(row,'折叠',()=>{const c=current().companion;c.fold=!c.fold;},false,'折叠战斗侧栏');
     button(row,'×',stopSide,false,'关闭战斗侧栏');
     const opts=add(box,'div','','sideRow');
     // Project the light DOM into the sidebar so the game's original CSS still applies.
     const slot=add(box,'slot');slot.name='battle';
     const mount=add(host,'div');mount.id='ipoe-battle-root';mount.slot='battle';
     const style=add(document.head,'style');
-    const session=side={box,opts,mount,style,status,text:null,last:0};
+    const session=side={box,pin,fold,opts,mount,style,status,text:null,last:0};
     mountBattle(session);
   }
   function updateSideStyle(){
@@ -324,9 +335,15 @@
   function renderSide(){
     if(!side)return;
     if(!nodes||battle||!data.enabled){stopSide();return;}
+
     if(side.failed)return;
     const s=current(),config=s.companion??=companion();
     const {box,opts}=side;
+    box.classList.toggle('folded',!!config.fold);
+    box.style.zIndex=config.pin?'897':'865';
+    side.pin.classList.toggle('on',!!config.pin);
+    side.pin.setAttribute('aria-pressed',String(!!config.pin));
+    side.fold.textContent=config.fold?'展开':'折叠';
     box.style.width=sideWidth()+'px';
     opts.replaceChildren();
     ['光环','动画','统计','状态','日志'].forEach((name,i)=>{
@@ -407,7 +424,7 @@
       front=i;focus=null;activeMenu='';
       const target=isAtlas(i)?atlasNodes[j]:nodes[i+2];
       requestAnimationFrame(()=>{
-        if(!target.isConnected)return;
+        if(!target?.isConnected)return;
         if(getComputedStyle(target).position!=='fixed')target.scrollIntoView({block:'nearest'});
         target.animate([{outline:'3px solid #87cebb',outlineOffset:'-3px'},
           {outline:'3px solid transparent',outlineOffset:'-3px'}],{duration:1100});
@@ -534,7 +551,7 @@
   const isPage=i=>!battle&&i>=pageBase;
   const isAtlas=i=>!battle&&i>=atlasKey&&i<pageBase;
   const pageRect=(s,page)=>s.pages?.find(p=>p.key===page.key)?.rect;
-  const pageVisible=(s,page)=>page.ready&&!s.hidden.includes(2)&&!(page.key==='realm'&&atlasOn())&&pageRect(s,page);
+  const pageVisible=(s,page)=>(page.ready||pageRect(s,page)?.pin)&&!s.hidden.includes(2)&&!(page.key==='realm'&&atlasOn())&&pageRect(s,page);
   function pageMenu(parent,windows,s){
     const section=group(parent,'物品与冒险');
 
@@ -561,6 +578,7 @@
       };
       const row=add(section,'div','','pair');
       const locate=button(row,(open?'↗ ':'')+page.label,()=>{
+        if(open&&!page.ready){openPage(s,page);return;}
         if(!open){if(split){activeGroup="异界";}else launch();return;}
         front=i;focus=null;activeMenu='';
         page.panel.animate([{outline:'3px solid #87cebb'},{outline:'3px solid transparent'}],{duration:1000});
@@ -584,7 +602,7 @@
     }
     if(isAtlas(i))s.atlas.windows[i-atlasKey]=rect;else s.windows[i]=rect;
   }
-  const viewport=()=>[innerWidth,Math.max(180,innerHeight-110)];
+  const viewport=()=>[innerWidth-(innerWidth>=480?72:0),Math.max(180,innerHeight-110)];
   // Leave the native header, controls and event ancestry in place.
   function battleRules(s,cols){
     const toolbar=sel('container')+'>.log-toolbar';
@@ -616,6 +634,7 @@
       sel('main')+'>*{min-width:0!important;grid-column:1/-1}',
       sel(2)+' > .ant-card{width:100%!important;min-width:0!important;flex:auto!important}'
     ];
+    if(innerWidth>=480)rules.push(sel('container')+'{padding-left:74px!important;box-sizing:border-box!important}');
     if(reserve())rules.push(sel('container')+'{width:calc(100% - '+reserve()+'px)!important;margin-left:0!important;margin-right:auto!important;min-width:0!important;overflow-x:auto}');
     if(!battle&&cols.length===2&&innerWidth-reserve()>=1100)rules.push('@media(min-width:1100px){'+sel('main')+
       '{grid-template-columns:minmax(0,'+s.split+'fr) minmax(0,'+(100-s.split)+'fr)!important}'+
@@ -627,15 +646,21 @@
       rules.push(sel(2)+' [role=tabpanel][id$="-panel-realm"]{display:block!important;visibility:visible!important;opacity:1!important;transform:none!important;pointer-events:auto!important;height:auto!important}');
     }
     const ids=(splitAtlas?names.concat(atlasNames):names).map((_,i)=>i);
+    for(const wait of controls.querySelectorAll('.waiting')){
+      const i=Number(wait.id.slice(4));if(!ids.includes(i))ids.push(i);
+    }
     if(!battle)pages.forEach((page,j)=>{
       if(!pageVisible(s,page))return;
-      ids.push(pageBase+j);
+      if(!ids.includes(pageBase+j))ids.push(pageBase+j);
       // A translated Ant tab strip otherwise clips fixed panes to the empty strip.
       const path=sel(2)+' :is(.ant-tabs-content,.ant-tabs-content-holder):has('+sel(pageBase+j)+')';
       rules.push(path+'{transform:none!important;contain:none!important;overflow:visible!important}');
     });
     ids.forEach(i=>{
-      if(isPage(i)){
+      const wait=ui.querySelector('#wait'+i);
+      if(wait){
+        // No live node. Preserve only the pinned frame, never stale game controls.
+      }else if(isPage(i)){
         rules.push(sel(i).repeat(5)+'{display:block!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important;transform:none!important;min-width:0!important;min-height:0!important}');
       }else if(isAtlas(i)){
         if(!atlasNodes[i-atlasKey]||s.atlas.hidden.includes(i-atlasKey))return;
@@ -656,8 +681,14 @@
         box.h=box.w+36;
         if(focus===i)box.x=(width-box.w)/2;
       }
-      const {x,y,w,h}=box,z=front===i?899:870+(i%9)*3;
+      const {y,w,h}=box,x=innerWidth>=480?box.x+72:box.x;
+      const z=front===i?899:r.pin?894:870+(i%8)*3;
       const log=battle&&i===4;
+      if(wait)Object.assign(wait.style,{left:x+'px',top:y+86+'px',width:w+'px',height:h-36+'px',zIndex:z});
+      if(r.fold||wait){
+        rules.push(sel(i).repeat(7)+'{display:none!important}');
+        if(log)rules.push(sel('container').repeat(6)+'>.log-toolbar{display:none!important}');
+      }
       if(log)rules.push(sel('container')+'>.log-toolbar{position:fixed!important;top:'+(y+86)+
         'px!important;left:'+x+'px!important;width:'+w+'px!important;height:30px!important;box-sizing:border-box;'+
         'margin:0!important;padding:4px 8px;background:#141414;z-index:'+z+'!important}');
@@ -679,7 +710,7 @@
     target.setPointerCapture(e.pointerId);
     target.onpointermove=p=>{
       const dx=p.clientX-e.clientX,dy=p.clientY-e.clientY;
-      setRect(s,i,fit(resize?{...r,w:r.w+dx,h:r.h+dy}:{...r,x:r.x+dx,y:r.y+dy},...viewport()));
+      Object.assign(rectFor(s,i),fit(resize?{...r,w:r.w+dx,h:r.h+dy}:{...r,x:r.x+dx,y:r.y+dy},...viewport()));
       position();
     };
     target.onlostpointercapture=()=>{target.onpointermove=null;save();};
@@ -687,10 +718,31 @@
   function windowBar(i){
     const s=current(),bar=add(controls,'div','','title');bar.id='head'+i;
     add(bar,'span','⠿  '+(isPage(i)?pages[i-pageBase].label:isAtlas(i)?atlasNames[i-atlasKey]:names[i]));
-    bar.onpointerdown=e=>drag(e,i,false);
-    button(bar,focus===i?'还原':'放大',()=>{focus=focus===i?null:i;front=i;});
+    const r=rectFor(s,i),name=bar.firstChild.textContent.trim().slice(1).trim();
+    const pin=button(bar,'Pin',()=>{r.pin=!r.pin;front=i;},false,'固定'+name);
+    pin.classList.toggle('on',!!r.pin);
+    pin.setAttribute('aria-pressed',String(!!r.pin));
+    button(bar,r.fold?'展开':'折叠',()=>{r.fold=!r.fold;focus=null;front=i;},false,(r.fold?'展开':'折叠')+name);
+    bar.onpointerdown=e=>{if(!e.target.closest('button'))drag(e,i,false);};
+    button(bar,focus===i?'还原':'放大',()=>{r.fold=false;focus=focus===i?null:i;front=i;});
     button(bar,'归位',()=>{setRect(s,i,null);focus=null;},s.lock);
-    if(!s.lock&&focus!==i){
+    button(bar,'×',()=>{
+      focus=null;
+      if(isPage(i))setRect(s,i,null);
+      else{
+        const state=isAtlas(i)?s.atlas:s,j=isAtlas(i)?i-atlasKey:i;
+        r.pin=r.fold=false;
+        if(!state.hidden.includes(j))state.hidden.push(j);
+      }
+    },false,'关闭'+name);
+    const missing=isPage(i)?!pages[i-pageBase].ready:isAtlas(i)?!atlasNodes?.[i-atlasKey]:!nodes[i+2];
+    if(missing){
+      const page=isPage(i)?pages[i-pageBase]:isAtlas(i)?pages.find(p=>p.key==='realm'):null;
+      const wait=add(controls,'div','游戏已卸载此页，窗口位置已保留。 ','waiting');wait.id='wait'+i;
+      wait.hidden=!!r.fold;
+      if(page)button(wait,'重新加载',()=>openPage(s,page));
+    }
+    if(!s.lock&&!r.fold&&focus!==i){
       const grip=add(controls,'div','','grip');grip.id='grip'+i;
       grip.onpointerdown=e=>drag(e,i,true);
     }
@@ -738,6 +790,14 @@
       },s.lock||hidden,(s.windows[i]?'归位':'浮动')+label);
       if(!hidden&&s.windows[i])windowBar(i);
     });
+    if(!battle&&s.atlas?.enabled&&!s.hidden.includes(2)){
+      s.atlas.windows.forEach((r,j)=>{
+        if(r?.pin&&!atlasNodes?.[j]&&!s.atlas.hidden.includes(j))windowBar(atlasKey+j);
+      });
+    }
+    if(battle)s.windows.forEach((r,i)=>{
+      if(r?.pin&&!nodes[i+2]&&!s.hidden.includes(i))windowBar(i);
+    });
     components.querySelectorAll('[data-floating]').forEach(entry=>{
       const shortcut=add(windows,'button','定位 · '+entry.dataset.floating);
       shortcut.onclick=entry.onclick;
@@ -757,7 +817,7 @@
       if(side)stopSide();
       focus=null;
     },s.lock);
-    button(bar,'原版',()=>{data.enabled=false;focus=null;});
+    button(settings,'原版',()=>{data.enabled=false;focus=null;});
     for(const mode of ['新建','复制','改名'])button(spaces,mode,()=>edit(mode));
     button(spaces,'重置',()=>{
       if(confirm('重置当前工作区布局？')){data.spaces[data.index]=preset(s.name);focus=null;}
@@ -765,7 +825,7 @@
     button(spaces,'删除',()=>{
       if(confirm('删除工作区「'+s.name+'」？')){data.spaces.splice(data.index,1);data.index=0;focus=null;}
     },s.lock||data.spaces.length===1);
-    if(error)add(bar,'span',error);
+    if(error)add(settings,'span',error);
     bar.title='当前工作区 · '+s.name;
     position();
   }
@@ -773,6 +833,12 @@
     const combat=locateBattle(),next=combat||locate();
     const atlas=next&&!combat?locateAtlas(next[4]):null;
     const found=next&&!combat?findPages(next[4]):[];
+    if(next&&!combat&&nodes&&next[4]===nodes[4]){
+      for(const old of pages){
+        if(pageRect(current(),old)?.pin&&!found.some(p=>p.key===old.key))
+          found.push({...old,panel:null,ready:false});
+      }
+    }
     if(found.length===pages.length&&found.every((p,j)=>p.ready===pages[j].ready&&p.tab===pages[j].tab&&p.panel===pages[j].panel&&p.key===pages[j].key&&p.label===pages[j].label)&&
        (next===nodes || next?.every((e,i)=>nodes?.[i]===e))&&
        (atlas===atlasNodes||atlas?.every((e,i)=>atlasNodes?.[i]===e)))return;
@@ -799,7 +865,7 @@
         return;
       }
     }
-    const index=pages.findIndex(p=>pageVisible(current(),p)&&p.panel.contains(e.target));
+    const index=pages.findIndex(p=>pageVisible(current(),p)&&p.panel?.contains(e.target));
     if(index>=0){
       if(front!==pageBase+index){front=pageBase+index;position();}
       return;

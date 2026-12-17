@@ -89,6 +89,7 @@ try {
      el.scrollWidth<=el.clientWidth+1,'菜单超出屏幕 '+el.dataset.menu);
  };
  withinScreen(ui.querySelector('.bar'));
+ check(ui.querySelectorAll('.bar button').length===4&&(!ui.querySelector('.bar').offsetWidth||getComputedStyle(ui.querySelector('.bar')).flexDirection==='column'),'左侧四按钮');
  for(const label of ['组件','工作区','窗口','设置']){
    hit(label);
    check(opened()?.dataset.menu===label&&ui.querySelectorAll('.menu:not([hidden])').length===1,'展开'+label);
@@ -111,6 +112,11 @@ try {
  }
  check(!ui.querySelector('[title="浮动物品与冒险"],[title="定位物品与冒险"]'),'首页不再重复父窗');
  hit('浮动装备与属性');live();
+ hit('固定装备与属性');hit('折叠装备与属性');
+ check(ui.querySelector('#head1')&&!ui.querySelector('#grip1')&&getComputedStyle(stats).display==='none','只保留标题');
+ hit('展开装备与属性');hit('关闭装备与属性');
+ check(!ui.querySelector('#head1')&&getComputedStyle(stats).display==='none','允许主动关闭固定窗口');
+ hit('显示或收起装备与属性');
  check(getComputedStyle(stats).position==='fixed','浮动');
  hit('放大');hit('还原');hit('归位');live();
  hit('锁定');check(ui.querySelector('[title="浮动装备与属性"]').disabled,'锁定');hit('解锁');
@@ -141,7 +147,11 @@ try {
  check(!ui.querySelector('#head10')&&getComputedStyle(blank).position!=='fixed','卸载内容后移除空窗');
  hit('打开子页其他');await settle();await settle();
  check(loads===2&&ui.querySelector('#head10'),'原生内容恢复后重建浮窗');
- hit('归位子页其他');
+ hit('固定其他');blank.replaceChildren();await settle();
+ check(ui.querySelector('#head10')&&ui.querySelector('#wait10'),'Pin保留标题与加载入口');
+ hit('重新加载');await settle();await settle();
+ check(ui.querySelector('#head10')&&!ui.querySelector('#wait10')&&blank.querySelector('input'),'恢复真实内容');
+ hit('关闭其他');check(!ui.querySelector('#head10'),'子页手动关闭');
  const bag=field.parentElement;
  const bagContent=[...bag.childNodes];bag.replaceChildren();await settle();
  tabs.children[0].onclick=()=>queueMicrotask(()=>bag.append(...bagContent));
@@ -174,9 +184,12 @@ try {
  locate.click();await settle();
  check(!opened()&&displayed(maps)&&maps.getAnimations().length>0,'定位并高亮地图');
  check(search.value==='红图'&&search===pick('input'),'定位保留筛选');
+ hit('浮动当前地图');hit('固定当前地图');
  activeMap.remove();await settle();
+ check(ui.querySelector('#wait5')&&ui.querySelector('#head5'),'固定当前地图等待新卡片');
  check(ui.querySelector('.atlasBar small')?.textContent.includes('当前地图'),'未生成当前地图时提示');
  pick('.atlas-side').prepend(activeMap);await settle();
+ check(ui.querySelector('#head5')&&!ui.querySelector('#wait5'),'地图恢复');hit('归位当前地图');
  let originals=0;realm.addEventListener('click',e=>{if(e.target.tagName==='BUTTON')originals++});
  check(cfg.hidden&&displayed(cfg)&&displayed(qs),'双面板同时呈现');
  for(const b of specials.children)b.click();
