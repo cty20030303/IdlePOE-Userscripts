@@ -89,7 +89,13 @@ try {
      el.scrollWidth<=el.clientWidth+1,'菜单超出屏幕 '+el.dataset.menu);
  };
  withinScreen(ui.querySelector('.bar'));
- check(ui.querySelectorAll('.bar button').length===4&&(!ui.querySelector('.bar').offsetWidth||getComputedStyle(ui.querySelector('.bar')).flexDirection==='column'),'左侧四按钮');
+ check(ui.querySelectorAll('.bar button').length===4&&(!ui.querySelector('.bar').offsetWidth||getComputedStyle(ui.querySelector('.bar')).flexDirection==='row'),'底部管理按钮');
+ const rail=[...ui.querySelectorAll('.rail button')];
+ check(rail.map(b=>b.textContent).join('/')==='首页/物品与冒险/异界/战斗','左侧分类');
+ for(const b of rail){
+   b.click();check(opened().querySelector('details[open] summary').textContent===b.textContent,'左侧直达'+b.textContent);
+   withinScreen(opened());b.click();check(!opened(),'收起分类');
+ }
  for(const label of ['组件','工作区','窗口','设置']){
    hit(label);
    check(opened()?.dataset.menu===label&&ui.querySelectorAll('.menu:not([hidden])').length===1,'展开'+label);
@@ -149,7 +155,8 @@ try {
  check(loads===2&&ui.querySelector('#head10'),'原生内容恢复后重建浮窗');
  hit('固定其他');blank.replaceChildren();await settle();
  check(ui.querySelector('#head10')&&ui.querySelector('#wait10'),'Pin保留标题与加载入口');
- hit('重新加载');await settle();await settle();
+ hit('打开子页异界地图');hit('关闭异界地图');await settle();await settle();
+ check(loads===3&&!ui.querySelector('#head9'),'关闭另一页后自动恢复固定页且只加载一次');
  check(ui.querySelector('#head10')&&!ui.querySelector('#wait10')&&blank.querySelector('input'),'恢复真实内容');
  hit('关闭其他');check(!ui.querySelector('#head10'),'子页手动关闭');
  const bag=field.parentElement;

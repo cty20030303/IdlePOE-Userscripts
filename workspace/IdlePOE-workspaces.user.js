@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.8.0
+// @version      0.8.1
 // @description  物品与冒险子页浮窗、多级菜单、原生异界地图五区拆分、刷图队列与装置配置同屏、战斗侧栏
 // @match        https://poe.faith.wang/*
 // @grant        none
@@ -129,8 +129,15 @@
     .sideRow{display:flex;gap:4px;padding:6px;align-items:center;background:#19222c;flex-wrap:wrap}
     .sideRow span{flex:1;color:#87cebb;text-align:right;padding-right:6px}
     .sideRow input{min-width:48px;flex:1}
-    .bar{left:4px;bottom:auto;top:50%;transform:translateY(-50%);flex-direction:column;max-height:94dvh;width:64px;gap:4px;padding:4px}
-    .bar button{width:100%;height:46px;flex-shrink:0;border-color:transparent;background:transparent}
+    .bar{bottom:6px;left:50%;transform:translateX(-50%);gap:4px;padding:4px}
+    .bar button{min-width:55px}
+    .rail{position:fixed;left:4px;top:50%;transform:translateY(-50%);z-index:905;display:flex;flex-direction:column;gap:4px;padding:4px;width:64px;max-height:calc(100dvh - 100px);overflow:auto;background:#19222c;color:#eee;font:13px/1.35 system-ui;border-radius:8px;border:1px solid #465363}
+    .rail button{min-height:44px;padding:6px 3px;white-space:normal;text-wrap:balance;flex-shrink:0}
+    .rail button[aria-expanded=true]{background:#87cebb;color:#102529}
+    .menu:not(.fromRail){left:50%;top:auto;bottom:56px;transform:translateX(-50%);max-width:calc(100vw - 12px)}
+    .menu.fromRail details:not([open]){display:none}
+    .menu.fromRail summary{pointer-events:none;list-style:none}
+    .bar button{height:32px;flex-shrink:0;border-color:transparent;background:transparent}
     .bar button:hover{background:#284353}
     .bar button[aria-expanded=true]{background:#87cebb;color:#102529}
     .title span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -379,14 +386,24 @@
     return [group,list,active,queue,config,root];
   }
   const atlasOn=()=>atlasNodes&&!battle&&!current().hidden.includes(2)&&current().atlas?.enabled;
-  let activeMenu='',activeGroup='';
-  function showMenu(name){
+  let activeMenu='',activeGroup='',railGroup='';
+  function updateRail(){
+    const panel=controls.querySelector('[data-menu="组件"]');
+    if(!panel)return;
+    panel.classList.toggle('fromRail',!!railGroup);
+    controls.querySelectorAll('.rail button').forEach(b=>b.setAttribute('aria-expanded',String(b.textContent===railGroup)));
+    if(railGroup)for(const d of panel.querySelectorAll('details'))d.open=d.firstChild.textContent===railGroup;
+  }
+  function showMenu(name,category=''){
+    railGroup=category;
+    if(category)activeGroup=category;
     activeMenu=name;
     controls.querySelectorAll('.menu').forEach(m=>m.hidden=m.dataset.menu!==name);
-    controls.querySelectorAll('[aria-expanded]').forEach(b=>b.setAttribute('aria-expanded',String(b.textContent===name)));
+    controls.querySelectorAll('.bar [aria-expanded]').forEach(b=>b.setAttribute('aria-expanded',String(!category&&b.textContent===name)));
+    updateRail();
   }
   document.addEventListener('pointerdown',e=>{
-    if(activeMenu&&!e.composedPath().some(n=>n.getRootNode?.()===ui&&n.matches?.('.bar,.menu')))showMenu('');
+    if(activeMenu&&!e.composedPath().some(n=>n.getRootNode?.()===ui&&n.matches?.('.bar,.rail,.menu')))showMenu('');
   },true);
   document.addEventListener('keydown',e=>{
     if(activeMenu&&e.key==='Escape'){
@@ -397,8 +414,8 @@
   },true);
   function menu(bar,name){
     const b=add(bar,'button',name);
-    b.setAttribute('aria-expanded',String(activeMenu===name));
-    b.onclick=()=>showMenu(activeMenu===name?'':name);
+    b.setAttribute('aria-expanded',String(!railGroup&&activeMenu===name));
+    b.onclick=()=>showMenu(activeMenu===name&&!railGroup?'':name);
     const panel=add(controls,'div','','menu');
     panel.dataset.menu=name;panel.hidden=activeMenu!==name;
     return panel;
@@ -441,6 +458,7 @@
   // Navigation only. The game owns lazy loading and all gameplay commands.
   function openPage(s,page){
     if(!page||s.lock&&s.hidden.includes(2))return false;
+    recovery++;
     const tab=page.tab;
     if(!tab.isConnected||!nodes[4].contains(tab)||!tab.matches('[role=tab][aria-controls]')||
        tab.closest('[aria-disabled=true],.ant-tabs-tab-disabled,:disabled'))return false;
@@ -579,7 +597,7 @@
       const row=add(section,'div','','pair');
       const locate=button(row,(open?'↗ ':'')+page.label,()=>{
         if(open&&!page.ready){openPage(s,page);return;}
-        if(!open){if(split){activeGroup="异界";}else launch();return;}
+        if(!open){if(split){activeGroup="异界";if(railGroup)railGroup=activeGroup;}else launch();return;}
         front=i;focus=null;activeMenu='';
         page.panel.animate([{outline:'3px solid #87cebb'},{outline:'3px solid transparent'}],{duration:1000});
       },!open&&!split&&s.lock&&(!saved||hidden),(open?'定位子页':'打开子页')+page.label);
@@ -587,7 +605,7 @@
       if(saved&&!page.ready)add(section,'small',page.label+' 尚无内容，点名称重新打开原生标签。');
       button(row,saved?'归位':split?'请先合回异界':!page.ready?'打开并浮动':'浮动',()=>{
         if(!saved){launch();return;}
-        setRect(s,i,null);focus=null;
+        setRect(s,i,null);focus=null;restorePinned(s,page.key);
       },s.lock||(!saved&&split),(saved?'归位子页':'浮动子页')+page.label);
     });
     if(s.pages?.length)button(windows,'子页全部归位',()=>{s.pages=[];focus=null;},s.lock);
@@ -715,6 +733,23 @@
     };
     target.onlostpointercapture=()=>{target.onpointermove=null;save();};
   }
+  // Restore at most one missing pinned tab per close to avoid navigation loops.
+  let recovery=0;
+  function restorePinned(s,closed){
+    const token=++recovery,home=nodes[4];
+    requestAnimationFrame(()=>{
+      if(token!==recovery||!data.enabled||battle||current()!==s||nodes?.[4]!==home||s.hidden.includes(2))return;
+      const live=findPages(home);
+      const pins=(s.pages||[]).filter(p=>p.rect?.pin&&!p.rect.fold).map(p=>p.key).reverse();
+      if(s.atlas?.enabled&&s.atlas.windows.some((r,j)=>r?.pin&&!r.fold&&!s.atlas.hidden.includes(j)))pins.push('realm');
+      for(const key of new Set(pins)){
+        if(key===closed)continue;
+        const page=live.find(p=>p.key===key);
+        if(!page||page.ready&&!(key==='realm'&&s.atlas?.enabled&&!locateAtlas(home)))continue;
+        if(page.tab.getAttribute('aria-selected')!=='true'&&openPage(s,page))break;
+      }
+    });
+  }
   function windowBar(i){
     const s=current(),bar=add(controls,'div','','title');bar.id='head'+i;
     add(bar,'span','⠿  '+(isPage(i)?pages[i-pageBase].label:isAtlas(i)?atlasNames[i-atlasKey]:names[i]));
@@ -725,7 +760,7 @@
     button(bar,r.fold?'展开':'折叠',()=>{r.fold=!r.fold;focus=null;front=i;},false,(r.fold?'展开':'折叠')+name);
     bar.onpointerdown=e=>{if(!e.target.closest('button'))drag(e,i,false);};
     button(bar,focus===i?'还原':'放大',()=>{r.fold=false;focus=focus===i?null:i;front=i;});
-    button(bar,'归位',()=>{setRect(s,i,null);focus=null;},s.lock);
+    button(bar,'归位',()=>{setRect(s,i,null);focus=null;if(isPage(i))restorePinned(s,pages[i-pageBase].key);},s.lock);
     button(bar,'×',()=>{
       focus=null;
       if(isPage(i))setRect(s,i,null);
@@ -734,6 +769,7 @@
         r.pin=r.fold=false;
         if(!state.hidden.includes(j))state.hidden.push(j);
       }
+      if(!battle)restorePinned(s,isPage(i)?pages[i-pageBase].key:null);
     },false,'关闭'+name);
     const missing=isPage(i)?!pages[i-pageBase].ready:isAtlas(i)?!atlasNodes?.[i-atlasKey]:!nodes[i+2];
     if(missing){
@@ -763,6 +799,12 @@
       css.textContent='';
       if(nodes)button(add(controls,'div','','open'),battle?'◫ 战斗工作区':'◫ 工作区',()=>{data.enabled=true;});
       return;
+    }
+    if(activeMenu!=='组件'||(battle&&railGroup!=='战斗'))railGroup='';
+    const rail=add(controls,'nav','','rail');
+    for(const name of battle?['战斗']:['首页','物品与冒险','异界','战斗']){
+      const b=add(rail,'button',name);
+      b.onclick=()=>railGroup===name?showMenu(''):showMenu('组件',name);
     }
     const s=current(),bar=add(controls,'div','','bar');
     const components=menu(bar,'组件'),spaces=menu(bar,'工作区'),windows=menu(bar,'窗口'),settings=menu(bar,'设置');
@@ -826,6 +868,7 @@
       if(confirm('删除工作区「'+s.name+'」？')){data.spaces.splice(data.index,1);data.index=0;focus=null;}
     },s.lock||data.spaces.length===1);
     if(error)add(settings,'span',error);
+    updateRail();
     bar.title='当前工作区 · '+s.name;
     position();
   }
