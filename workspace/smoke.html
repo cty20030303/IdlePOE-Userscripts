@@ -1,8 +1,29 @@
 <!doctype html><meta charset="utf-8"><title>原生区域回归测试</title>
 <style>
-.main{display:flex;flex-direction:column}.bottom{display:flex}
+.atlas-backpack{display:grid}.atlas-backpack>.atlas-main{width:100%}.device-panels>[role=tabpanel]{height:300px}.main{display:flex;flex-direction:column}.bottom{display:flex}
 .ant-card{border:1px solid #ddd}.rare{color:rgb(200,140,70)}
 </style>
+<template id="realm-fixture">
+<div role="tabpanel" id="rc-tabs-9-panel-realm">
+ <div class="atlas-backpack">
+  <nav class="atlas-endgame-bar">
+   <div class="endgame-bar-group"><button>祭坛与贤主</button><button>回忆丝缕</button><button>首领碎片</button><button>塑造与异象</button><button>圣物厅</button></div>
+   <div class="endgame-bar-extra">异界天赋</div>
+  </nav>
+  <aside class="atlas-side">
+   <section class="side-card active-map-card">当前地图</section>
+   <section class="side-card device-card">
+    <div class="device-tabs">队列 装置</div><div class="device-summary-strip">配置摘要</div>
+    <div class="device-panels">
+     <div id="atlas-device-panel-queue" role="tabpanel">队列内容</div>
+     <div id="atlas-device-panel-config" role="tabpanel" hidden>配置内容</div>
+    </div>
+   </section>
+  </aside>
+  <div class="atlas-main"><div class="toolbox"><input></div><div class="maps-grid">地图项</div><div class="pagination">下一页</div></div>
+ </div>
+</div>
+</template>
 <template id="battle-template">
 <div class="container">
   <div class="container"><div class="battle-stage">
@@ -62,6 +83,45 @@ try {
  const frame=window.requestAnimationFrame;
  window.requestAnimationFrame=fn=>queueMicrotask(fn);
  const settle=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();};
+ const realm=document.querySelector('#realm-fixture').content.firstElementChild;
+ inventory.append(realm);await settle();
+ hit('◫ 工作区');change(1);hit('拆分异界');
+ const pick=s=>realm.querySelector(s),qs=pick('#atlas-device-panel-queue'),cfg=pick('#atlas-device-panel-config');
+ const specials=pick('.endgame-bar-group'),maps=pick('.atlas-main'),activeMap=pick('.active-map-card');
+ const displayed=e=>getComputedStyle(e).display!=='none';
+ const search=pick('input');search.value='红图';
+ let originals=0;realm.addEventListener('click',e=>{if(e.target.tagName==='BUTTON')originals++});
+ check(cfg.hidden&&displayed(cfg)&&displayed(qs),'双面板同时呈现');
+ for(const b of specials.children)b.click();
+ check(originals===5,'特殊按钮事件');
+ hit('显示或收起特殊入口');check(!displayed(specials)&&displayed(pick('.endgame-bar-extra')),'保留天赋入口');
+ hit('显示或收起特殊入口');
+ for(const [name,el] of [['特殊入口',specials],['地图筛选与列表',maps],['当前地图',activeMap],['刷图队列',qs],['装置配置',cfg]]){
+   hit('浮动'+name);
+   check(getComputedStyle(el).position==='fixed','浮动'+name);
+   if(innerWidth>=1100){
+     const title=[...ui.querySelectorAll('.title')].find(t=>t.textContent.includes(name));
+     const rect=el.getBoundingClientRect(),header=title.getBoundingClientRect();
+     check(Math.abs(rect.x-header.x)<1&&Math.abs(rect.y-header.bottom)<1&&Math.abs(rect.width-header.width)<1,'窗口对齐'+name);
+   }
+   hit('归位'+name);
+ }
+ hit('浮动装置配置');hit('显示或收起刷图队列');
+ check(!displayed(qs)&&displayed(cfg),'独立显隐');
+ hit('显示或收起刷图队列');qs.hidden=true;cfg.hidden=false;await settle();
+ check(displayed(qs)&&displayed(cfg),'原生标签切换');
+ const newQ=document.createElement('div');newQ.id=qs.id;newQ.hidden=true;newQ.setAttribute('role','tabpanel');
+ qs.replaceWith(newQ);await settle();
+ check(displayed(newQ)&&getComputedStyle(cfg).position==='fixed','刷新队列');
+ change(0);check(!displayed(newQ),'不同布局');
+ change(1);check(displayed(newQ)&&getComputedStyle(cfg).position==='fixed','恢复异界布局');
+ realm.setAttribute('aria-hidden','true');await settle();
+ check(!ui.querySelector('.atlasBar')&&!ui.querySelector('.title'),'离开异界清理浮窗');
+ realm.setAttribute('aria-hidden','false');await settle();
+ check(!!ui.querySelector('.atlasBar'),'重新进入异界');
+ hit('全部归位');hit('合回异界');
+ check(!displayed(newQ)&&displayed(cfg)&&search.value==='红图'&&maps.contains(search),'恢复原生隐藏及输入');
+ hit('原版');realm.remove();await settle();live();
  const home=main.parentNode;
  const page=document.querySelector('#battle-template').content.firstElementChild;
  home.replaceWith(page);await settle();
