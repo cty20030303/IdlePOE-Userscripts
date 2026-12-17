@@ -35,8 +35,14 @@ test('战斗区三套预设互相独立，保留旧首页格式',()=>{
   assert.throws(()=>decode(JSON.stringify(home),5));
   assert.throws(()=>decode(JSON.stringify(battle)));
 });
-test('拒绝所有战斗区域均隐藏和重复编号',()=>{
-  for(const hidden of [[0,1,2,3,4],[2,2],[5]]){
+test('空画布可保存，拒绝越界与重复编号',()=>{
+  for(const count of [3,5]){
+    const d=initial(count===5),s=d.spaces[0];
+    s.hidden=Array.from({length:count},(_,i)=>i);
+    if(count===3){s.atlas={...require("./IdlePOE-workspaces.user.js").atlasPreset(),hidden:[0,1,2,3,4]};s.companion={width:400,parts:[]};}
+    assert.deepEqual(decode(JSON.stringify(d),count),d);
+  }
+  for(const hidden of [[2,2],[5]]){
     const data=initial(true);data.spaces[0].hidden=hidden;
     assert.throws(()=>decode(JSON.stringify(data),5));
   }
@@ -47,7 +53,7 @@ test('侧栏选项按工作区保存，不保存自动启动许可',()=>{
   const next=decode(JSON.stringify(state));
   assert.deepEqual(next.spaces[0].companion,{parts:[2,3,4],width:420});
   assert.equal(next.spaces[1].companion,undefined);
-  for(const bad of [{width:400,parts:[]},{width:410,parts:[6]},{width:850,parts:[1]}]){
+  for(const bad of [{width:410,parts:[6]},{width:850,parts:[1]}]){
     next.spaces[0].companion=bad;
     assert.throws(()=>decode(JSON.stringify(next)));
   }

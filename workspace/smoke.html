@@ -129,7 +129,7 @@ try {
  let loads=0;
  tabs.children[2].onclick=()=>{loads++;queueMicrotask(()=>blank.append(document.createElement('input')));};
  await settle();
- hit('◫ 工作区');hit('显示或收起物品与冒险');
+ hit('◫ 工作区');hit('全部收起');check(getComputedStyle(inventory).display==='none'&&getComputedStyle(stats).display==='none','一键收起');
  hit('打开并拆分异界');await settle();await settle();
  check(visits===1&&ui.querySelector('.atlasBar')&&getComputedStyle(inventory).display!=='none','从隐藏的首页直接加载异界');
  hit('合回异界');change(1);
@@ -152,7 +152,8 @@ try {
  bag.setAttribute('aria-hidden','true');bag.hidden=true;await settle();
  check(getComputedStyle(bag).position==='fixed'&&getComputedStyle(bag).display!=='none','切换后背包浮动');
  live();
- hit('浮动子页异界地图');
+ hit('打开子页异界地图');
+ check(visits===1&&getComputedStyle(bag).position==='fixed','从菜单再打开一个子页不切走旧页');
  check(getComputedStyle(realm).position==='fixed'&&ui.querySelector('#head8')&&ui.querySelector('#head9'),'独立子页');
  hit('归位子页异界地图');hit('拆分异界');
  check(getComputedStyle(bag).position==='fixed'&&find('浮动子页异界地图').disabled,'背包与异界五区共存');
@@ -165,7 +166,8 @@ try {
  const specials=pick('.endgame-bar-group'),maps=pick('.atlas-main'),activeMap=pick('.active-map-card');
  const displayed=e=>getComputedStyle(e).display!=='none';
  const search=pick('input');search.value='红图';
- check(find('显示或收起物品与冒险').disabled,'保留首页最后一区');
+ hit('显示或收起物品与冒险');check(!displayed(inventory)&&!displayed(stats)&&!displayed(main.children[0]),'首页空画布');
+ hit('显示或收起物品与冒险');
  const locate=reveal(find('定位地图筛选与列表'));
  check(opened().dataset.menu==='组件'&&locate.closest('details').querySelector('summary').textContent==='异界','组件分组');
  withinScreen(opened());
@@ -205,12 +207,12 @@ try {
  change(0);check(!displayed(newQ),'不同布局');
  change(1);check(displayed(newQ)&&getComputedStyle(cfg).position==='fixed','恢复异界布局');
  realm.setAttribute('aria-hidden','true');await settle();
- check(!ui.querySelector('.atlasBar')&&!ui.querySelector('.title'),'离开异界清理浮窗');
+ check(ui.querySelector('.atlasBar')&&ui.querySelector('.title')&&getComputedStyle(cfg).position==='fixed','离开异界保留拆分浮窗');
  realm.setAttribute('aria-hidden','false');await settle();
  check(!!ui.querySelector('.atlasBar'),'重新进入异界');
  hit('全部归位');
  for(const name of ['特殊入口','地图筛选与列表','当前地图','装置配置'])hit('显示或收起'+name);
- check(find('显示或收起刷图队列').disabled&&displayed(newQ),'保留异界最后一区');
+ hit('显示或收起刷图队列');check(!displayed(newQ),'异界可全隐藏');
  hit('全部归位');hit('合回异界');
  check(!displayed(newQ)&&displayed(cfg)&&search.value==='红图'&&maps.contains(search),'恢复原生隐藏及输入');
  hit('原版');realm.remove();await settle();live();
@@ -232,7 +234,7 @@ try {
  hit('浮动战斗动画');check(getComputedStyle(arena).position==='fixed','动画浮动');hit('归位');
  hit('显示或收起战斗动画');check(!visible(arena)&&visible(dps),'单独隐藏动画');
  change(1);check(!visible(arena)&&visible(dps)&&!visible(logs)&&!visible(toolbar),'仅看统计');
- check(find('显示或收起伤害统计').disabled,'保留战斗最后一区');
+ hit('显示或收起伤害统计');check(!visible(dps),'战斗可全隐藏');hit('显示或收起伤害统计');
  hit('浮动伤害统计');
  dps.textContent='更新后的统计';await settle();
  check(getComputedStyle(dps).position==='fixed'&&dps===page.querySelector('.dps-panel'),'刷新后保留统计窗');

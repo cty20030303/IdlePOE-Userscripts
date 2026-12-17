@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.7.3
+// @version      0.7.4
 // @description  物品与冒险子页浮窗、多级菜单、原生异界地图五区拆分、刷图队列与装置配置同屏、战斗侧栏
 // @match        https://poe.faith.wang/*
 // @grant        none
@@ -22,7 +22,7 @@
   });
   const companion=()=>({parts:[2],width:410});
   const validSide=c=>c===undefined || (c && Number.isInteger(c.width)&&c.width>=320&&c.width<=720&&
-    Array.isArray(c.parts)&&c.parts.length>0&&new Set(c.parts).size===c.parts.length&&
+    Array.isArray(c.parts)&&new Set(c.parts).size===c.parts.length&&
     c.parts.every(i=>Number.isInteger(i)&&i>=0&&i<battleNames.length));
   const initial=(combat=false)=>({version:2,enabled:false,index:0,spaces:combat?[
     preset('战斗全览',[],5),preset('仅看统计',[0,1,3,4],5),preset('统计与日志',[0,1,3],5)
@@ -34,7 +34,7 @@
     const valid=w=>w===null || (w && ['x','y','w','h'].every(k=>Number.isFinite(w[k])));
     const validAtlas=a=>a===undefined||(a&&typeof a.enabled==='boolean'&&
       Array.isArray(a.windows)&&a.windows.length===5&&a.windows.every(valid)&&
-      Array.isArray(a.hidden)&&a.hidden.length<5&&new Set(a.hidden).size===a.hidden.length&&
+      Array.isArray(a.hidden)&&new Set(a.hidden).size===a.hidden.length&&
       a.hidden.every(i=>Number.isInteger(i)&&i>=0&&i<5));
     if(d?.version!==2 || typeof d.enabled!=='boolean'|| !Array.isArray(d.spaces) ||
        !Number.isInteger(d.index)|| !d.spaces[d.index] ||
@@ -42,7 +42,7 @@
          (s.pages===undefined||Array.isArray(s.pages)&&s.pages.every(p=>p&&typeof p.key==='string'&&p.rect&&valid(p.rect))) && validSide(s.companion) && typeof s.name==='string' && typeof s.lock==='boolean' &&
          typeof s.reverse==='boolean' && Number.isInteger(s.split) && s.split>=25 && s.split<=75 &&
          Array.isArray(s.windows)&&s.windows.length===count&&s.windows.every(valid)&&
-         Array.isArray(s.hidden)&&s.hidden.every(i=>Number.isInteger(i)&&i>=0&&i<count)&&new Set(s.hidden).size===s.hidden.length&&s.hidden.length<count))
+         Array.isArray(s.hidden)&&s.hidden.every(i=>Number.isInteger(i)&&i>=0&&i<count)&&new Set(s.hidden).size===s.hidden.length))
       throw Error('无法恢复布局');
     return d;
   }
@@ -333,7 +333,7 @@
       const on=config.parts.includes(i);
       const b=button(opts,name,()=>{
         config.parts=on?config.parts.filter(n=>n!==i):[...config.parts,i];
-      },s.lock||(on&&config.parts.length===1),'战斗侧栏 · '+battleNames[i]);
+      },s.lock,'战斗侧栏 · '+battleNames[i]);
       if(on)b.className='on';
     });
     const width=add(opts,'input');width.type='range';width.title='战斗侧栏宽度';
@@ -350,8 +350,8 @@
   const atlasKey=3;
   const atlasMark='data-ipoe-atlas';
   function locateAtlas(home){
-    const root=home?.querySelector('[role="tabpanel"][id$="-panel-realm"]:not([aria-hidden="true"]) .atlas-backpack');
-    if(!root||root.closest('[hidden],.ant-tabs-tabpane-hidden'))return null;
+    const root=home?.querySelector('[role="tabpanel"][id$="-panel-realm"] .atlas-backpack');
+    if(!root)return null;
     const query=s=>root.querySelector(s);
     const group=query('.atlas-endgame-bar > .endgame-bar-group');
     const list=query(':scope > .atlas-main');
@@ -399,7 +399,7 @@
     };
     return el;
   }
-  function componentRow(parent,label,i,state,j,last){
+  function componentRow(parent,label,i,state,j){
     const pair=add(parent,'div','','pair'),hidden=state.hidden.includes(j);
     const locked=current().lock;
     const locate=button(pair,(hidden?'○ ':state.windows[j]&&!(i===2&&atlasOn())?'↗ ':'✓ ')+label,()=>{
@@ -418,7 +418,7 @@
     button(pair,hidden?'显示':'隐藏',()=>{
       if(hidden)state.hidden=state.hidden.filter(v=>v!==j);else state.hidden.push(j);
       focus=null;front=i;
-    },locked||(!hidden&&last),'显示或收起'+label);
+    },locked,'显示或收起'+label);
     return pair;
   }
   // Navigation only. The game owns lazy loading and all gameplay commands.
@@ -434,7 +434,8 @@
   }
   function atlasToolbar(bar,s,parent){
     const section=group(parent,'异界');
-    if(!atlasNodes||s.hidden.includes(2)){
+    const mapTab=pages.find(p=>p.key==='realm');
+    if(!atlasNodes||s.hidden.includes(2)||(!s.atlas?.enabled&&mapTab?.tab.getAttribute('aria-selected')==='false')){
       const realm=pages.find(p=>p.key==='realm');
       if(!realm){add(section,'small','未识别异界地图标签。');return;}
       button(section,'打开并拆分异界',()=>{
@@ -455,11 +456,10 @@
     if(!a.enabled){button(section,'展开异界五区',()=>{a.enabled=true;focus=null;},s.lock);return;}
     main.className='on';
     const tray=add(section,'div','','atlasBar');
-    const shown=atlasNames.filter((_,j)=>atlasNodes[j]&&!a.hidden.includes(j));
     atlasNames.forEach((label,j)=>{
       if(!atlasNodes[j]){add(tray,'small',label+' · 暂无地图卡片');return;}
       const i=j+atlasKey,hidden=a.hidden.includes(j);
-      const pair=componentRow(tray,label,i,a,j,shown.length===1);
+      const pair=componentRow(tray,label,i,a,j);
       button(pair,a.windows[j]?'↙':'↗',()=>{
         const width=[610,780,380,390,440][j],height=[185,630,365,485,620][j];
         a.windows[j]=a.windows[j]?null:{
@@ -542,23 +542,34 @@
     button(section,hidden?'显示标签区':'收起标签区',()=>{
       if(hidden)s.hidden=s.hidden.filter(i=>i!==2);else s.hidden.push(2);
       focus=null;
-    },s.lock||(!hidden&&s.hidden.length===2),'显示或收起物品与冒险');
-    add(section,'small','点名称打开原生标签，点浮动可直接加载并拆出。');
+    },s.lock,'显示或收起物品与冒险');
+    add(section,'small','点名称独立打开或定位。归位后由游戏标签切换。');
     pages.forEach((page,j)=>{
       const i=pageBase+j,open=pageVisible(s,page),saved=pageRect(s,page);
+      const split=page.key==='realm'&&atlasOn();
+      const launch=()=>{
+        if(!page.ready){
+          if(!openPage(s,page))return;
+        }
+        if(hidden)s.hidden=s.hidden.filter(k=>k!==2);
+        if(!saved){
+          const n=s.pages?.length||0;
+          const w=Math.round(innerWidth*.48);
+          setRect(s,i,{x:n%2?innerWidth-w-20:12,y:20+(n%6)*28,w,h:560});
+        }
+        focus=null;front=i;
+      };
       const row=add(section,'div','','pair');
       const locate=button(row,(open?'↗ ':'')+page.label,()=>{
-        if(!open){openPage(s,page);return;}
+        if(!open){if(split){activeGroup="异界";}else launch();return;}
         front=i;focus=null;activeMenu='';
         page.panel.animate([{outline:'3px solid #87cebb'},{outline:'3px solid transparent'}],{duration:1000});
-      },!open&&s.lock&&s.hidden.includes(2),(open?'定位子页':'打开子页')+page.label);
+      },!open&&!split&&s.lock&&(!saved||hidden),(open?'定位子页':'打开子页')+page.label);
       if(open){locate.dataset.floating=page.label;locate.className='on';windowBar(i);}
-      const split=page.key==='realm'&&atlasOn();
       if(saved&&!page.ready)add(section,'small',page.label+' 尚无内容，点名称重新打开原生标签。');
       button(row,saved?'归位':split?'请先合回异界':!page.ready?'打开并浮动':'浮动',()=>{
-        if(!saved&&!openPage(s,page))return;
-        setRect(s,i,saved?null:{x:24+j*18,y:20+j*14,w:Math.round(innerWidth*.55),h:560});
-        front=i;focus=null;
+        if(!saved){launch();return;}
+        setRect(s,i,null);focus=null;
       },s.lock||(!saved&&split),(saved?'归位子页':'浮动子页')+page.label);
     });
     if(s.pages?.length)button(windows,'子页全部归位',()=>{s.pages=[];focus=null;},s.lock);
@@ -610,7 +621,11 @@
       '{grid-template-columns:minmax(0,'+s.split+'fr) minmax(0,'+(100-s.split)+'fr)!important}'+
       cols.map((i,j)=>sel('main')+'>'+sel(i)+'{grid-column:'+(j+1)+'!important;grid-row:2!important}').join('')+'}');
     const splitAtlas=atlasOn();
-    if(splitAtlas)atlasRules(rules,s);
+    if(splitAtlas){
+      atlasRules(rules,s);
+      // Keep the split map host visible without changing the game's selected tab.
+      rules.push(sel(2)+' [role=tabpanel][id$="-panel-realm"]{display:block!important;visibility:visible!important;opacity:1!important;transform:none!important;pointer-events:auto!important;height:auto!important}');
+    }
     const ids=(splitAtlas?names.concat(atlasNames):names).map((_,i)=>i);
     if(!battle)pages.forEach((page,j)=>{
       if(!pageVisible(s,page))return;
@@ -711,11 +726,10 @@
     const select=add(spaces,'select');select.title='切换工作区';
     data.spaces.forEach((v,i)=>select.add(new Option(v.name,i,false,data.index===i)));
     select.onchange=()=>{data.index=Number(select.value);focus=null;save();render();};
-    const visible=names.filter((_,i)=>nodes[i+2]&&!s.hidden.includes(i));
     names.forEach((label,i)=>{
       if(!nodes[i+2]||(!battle&&i===2))return;
       const hidden=s.hidden.includes(i);
-      const pair=componentRow(primary,label,i,s,i,visible.length===1);
+      const pair=componentRow(primary,label,i,s,i);
 
       if(i===2&&atlasOn())return;
       button(pair,s.windows[i]?'↙':'↗',()=>{
@@ -738,6 +752,11 @@
       split.oninput=()=>{s.split=Number(split.value);position();save();};
     }
     button(spaces,s.lock?'解锁':'锁定',()=>{s.lock=!s.lock;});
+    button(spaces,'全部收起',()=>{
+      s.hidden=names.map((_,i)=>i);
+      if(side)stopSide();
+      focus=null;
+    },s.lock);
     button(bar,'原版',()=>{data.enabled=false;focus=null;});
     for(const mode of ['新建','复制','改名'])button(spaces,mode,()=>edit(mode));
     button(spaces,'重置',()=>{
