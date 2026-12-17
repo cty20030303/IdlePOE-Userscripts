@@ -17,10 +17,15 @@ const Bag={setup(){
  onMounted(()=>bagCount.value++);onUnmounted(()=>bagCount.value--);
  return ()=>h('section',{class:'real-bag'},shared.value);
 }};
+const selected=ref(true);
+const TabPane={props:{active:Boolean},setup(props){
+ return ()=>h('div',{id:'x-panel-storage',role:'tabpanel','aria-hidden':!props.active},
+  props.active?[h('div',[h('div',{class:'toolbox'},[h('input',{placeholder:'筛选装备'})]),h('div',{class:'backpack-container'},'物品')])]:[]);
+}};
 const Home={setup(){return ()=>h('div',{class:'container'},h('div',{class:'main'},[
  h('div',{class:'character-card'},'概览'),
  h('div',{class:'character-panels-host'},h('div',{class:'character-panels'},h('div',{role:'tablist'},'人物'))),
- h('div',{class:'bottom'},[h('div',{role:'tablist'},[h('button',{role:'tab','aria-controls':'x-panel-backpack'},'背包')]),
+ h('div',{class:'bottom'},[h('div',{role:'tablist'},[h('button',{role:'tab','aria-controls':'x-panel-backpack'},'背包'),h('button',{role:'tab','aria-controls':'x-panel-storage'},'储藏装备')]),h(TabPane,{active:selected.value}),
  h('div',{id:'x-panel-backpack'},showBag.value?[h(Bag)]:[]),
  h('input',{placeholder:'地图筛选'}),h('button',{id:'query',onClick:()=>calls++},'查询')])
 ]))}};
@@ -68,7 +73,7 @@ try{
  const hit=t=>reveal(find(t)).click();
  const check=(v,msg)=>{if(!v)throw Error(msg)};
  const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await nextTick()};
- const input=document.querySelector('input');input.value='T16';
+ const input=document.querySelector('input[placeholder=地图筛选]');input.value='T16';
  hit('◫ 工作区');hit('＋战斗');hit('关闭战斗');
  first=false;complete(Battle);await settle();
  check(active.value===0&&!document.querySelector('#ipoe-battle-root'),'异步取消');
@@ -94,6 +99,13 @@ try{
  showBag.value=true;await nextTick();
  await until(()=>!document.querySelector('#ipoe-live-panel-backpack')&&bagCount.value===1);
  hit('关闭背包');
+ hit('浮动子页储藏装备');hit('固定储藏装备');
+ const filter=document.querySelector('.toolbox input');filter.value='原生筛选';
+ selected.value=false;await nextTick();await settle();
+ check(filter.isConnected&&document.querySelector('.toolbox input')===filter&&filter.value==='原生筛选','非活动标签保留原筛选节点');
+ hit('关闭储藏装备');await nextTick();await settle();
+ check(!filter.isConnected,'关闭后释放标签保护');
+ selected.value=true;await nextTick();
  hit('固定战斗侧栏');hit('折叠战斗侧栏');await settle();
  check(ui.querySelector('.side.folded')&&active.value===1&&stat.isConnected,'侧栏折叠保留实例');
  hit('展开');await settle();

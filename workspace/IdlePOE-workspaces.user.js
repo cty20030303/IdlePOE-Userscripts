@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.8.2
+// @version      0.8.3
 // @description  物品与冒险子页浮窗、多级菜单、原生异界地图五区拆分、固定页独立加载、战斗浮窗
 // @match        https://poe.faith.wang/*
 // @grant        none
@@ -576,12 +576,46 @@
   let pages=[];
   // Lazy tab panes can be present before Vue mounts their contents.
   function populated(panel){
-    if(!panel)return false;
+    if(!panel||panel.querySelector(':scope > .state-loading'))return false;
     if(panel.textContent.trim())return true;
     return !!panel.querySelector('input,select,textarea,button,canvas,img,svg,video,table,[role=grid],[role=list]');
   }
   // Retain a component definition, never a detached DOM tree. Only mount a
   // second instance once Vue has actually removed the original tab contents.
+  // The game's top-level tabs keep a shell and remove its slot on deactivation.
+  // Guard only that instance, not the tab list or the shared component definition.
+  const guards=new Map();
+  function guardPane(page){
+    const panel=page.panel;
+    if(!panel||!page.ready||panel.querySelector(':scope > .state-loading'))return;
+    const existing=guards.get(page.key);
+    if(existing?.panel===panel&&!existing.vm.isUnmounted)return;
+    const seen=new Set();
+    function find(v){
+      if(!v||typeof v!=='object'||seen.has(v))return;
+      seen.add(v);
+      const vm=v.component;
+      if(vm&&!vm.isUnmounted&&vm.subTree?.el===panel&&typeof vm.subTree.type==='string'&&
+         typeof vm.render==='function'&&vm.props&&typeof vm.props.active==='boolean')return vm;
+      const child=find(vm?.subTree)||find(v.suspense?.activeBranch);
+      if(child)return child;
+      if(Array.isArray(v.children))for(const item of v.children){const node=find(item);if(node)return node;}
+    }
+    const vm=find(document.querySelector('#app')?._vnode);
+    if(!vm)return;
+    existing?.release();
+    const original=vm.render;
+    function keepContent(...args){
+      if(!vm.props.active&&vm.subTree?.el===panel&&panel.isConnected&&populated(panel))return vm.subTree;
+      return original.apply(this,args);
+    }
+    vm.render=keepContent;
+    guards.set(page.key,{panel,vm,release(){
+      if(vm.render!==keepContent)return;
+      vm.render=original;
+      if(!vm.isUnmounted&&panel.isConnected)vm.proxy?.$forceUpdate?.();
+    }});
+  }
   const retained=new Map();
   function paneComponent(panel){
     const root=document.querySelector('#app')?._vnode;
@@ -644,6 +678,7 @@
       const split=p.key==='realm'&&s.atlas?.enabled;
       if(!(split?s.atlas.windows.some((r,i)=>r?.pin&&!s.atlas.hidden.includes(i)):pageRect(s,p)?.pin))continue;
       wanted.add(p.key);
+      guardPane(p);
       let rec=retained.get(p.key);
       if(rec&&(rec.home!==home||rec.space!==s)){releasePane(rec);retained.delete(p.key);rec=null;}
       if(p.ready){
@@ -657,6 +692,9 @@
         if(!rec.mount&&!rec.pending)revive(rec);
         if(rec.mount){p.panel=rec.mount;p.ready=populated(p.panel);}
       }
+    }
+    for(const [key,guard] of guards)if(!wanted.has(key)||!guard.panel.isConnected||guard.vm.isUnmounted){
+      guards.delete(key);guard.release();
     }
     for(const [key,rec] of retained)if(!wanted.has(key)){retained.delete(key);releasePane(rec);}
   }
@@ -691,6 +729,8 @@
       const i=pageBase+j,open=pageVisible(s,page),saved=pageRect(s,page);
       const split=page.key==='realm'&&atlasOn();
       const launch=()=>{
+        // Opening a whole map tab must not silently re-enable the saved split layout.
+        if(page.key==='realm'&&s.atlas)s.atlas.enabled=false;
         if(!page.ready){
           if(!openPage(s,page))return;
         }
@@ -704,11 +744,11 @@
       };
       const row=add(section,'div','','pair');
       const locate=button(row,(open?'↗ ':'')+page.label,()=>{
-        if(open&&!page.ready){openPage(s,page);return;}
-        if(!open){if(split){activeGroup="异界";if(railGroup)railGroup=activeGroup;}else launch();return;}
+        if(open&&!page.ready){launch();return;}
+        if(!open){launch();return;}
         front=i;focus=null;activeMenu='';
         page.panel.animate([{outline:'3px solid #87cebb'},{outline:'3px solid transparent'}],{duration:1000});
-      },!open&&!split&&s.lock&&(!saved||hidden),(open?'定位子页':'打开子页')+page.label);
+      },!open&&s.lock&&(split||!saved||hidden),(open?'定位子页':'打开子页')+page.label);
       if(open){locate.dataset.floating=page.label;locate.className='on';windowBar(i);}
       if(saved&&!page.ready)add(section,'small',page.label+' 尚无内容，点名称重新打开原生标签。');
       button(row,saved?'归位':split?'请先合回异界':!page.ready?'打开并浮动':'浮动',()=>{
