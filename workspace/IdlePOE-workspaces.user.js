@@ -385,7 +385,9 @@
   function atlasRules(rules,s){
     const a=s.atlas,root='['+atlasMark+']';
     const docked=j=>atlasNodes[j]&&!a.hidden.includes(j)&&!a.windows[j];
-    const both=docked(1)&&[2,3,4].some(docked);
+    const deviceVisible=[3,4].some(j=>atlasNodes[j]&&!a.hidden.includes(j));
+    const sideVisible=docked(2)||deviceVisible;
+    const both=docked(1)&&sideVisible;
     rules.push(
       sel('container')+'{padding-bottom:120px!important}',
       root+'{container-type:normal;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto!important;align-items:start!important}',
@@ -408,10 +410,9 @@
       '@container ipoeAtlas (min-width:790px){'+root+'{grid-template-columns:minmax(0,1fr) minmax(330px,31%)!important}'+
       root+' > .atlas-main{grid-area:2/1!important}'+root+' > .atlas-side{grid-area:2/2!important}}'
     );
-    if(!docked(3)&&!docked(4))rules.push(root+' .device-card{display:contents!important}',
-      root+' .device-card > :is(.device-tabs,.device-summary-strip){display:none!important}',
-      root+' .device-panels{display:contents!important}');
-    if(![2,3,4].some(docked))rules.push(root+' > .atlas-side{display:contents!important}');
+    if(!deviceVisible)rules.push(root+' .device-card{display:none!important}');
+    else if(!docked(3)&&!docked(4))rules.push(root+' .device-panels{display:contents!important}');
+    if(!sideVisible)rules.push(root+' > .atlas-side{display:contents!important}');
     for(let j=0;j<5;j++){
       const target=sel(atlasKey+j);
       if(a.hidden.includes(j))rules.push(target+'{display:none!important}');
