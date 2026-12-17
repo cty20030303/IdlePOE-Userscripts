@@ -106,7 +106,9 @@ try {
    }
    hit('归位'+name);
  }
- hit('浮动装置配置');hit('显示或收起刷图队列');
+ hit('浮动装置配置');hit('浮动刷图队列');
+ check(displayed(pick('.device-summary-strip'))&&displayed(pick('.device-card')),'浮动后保留配置摘要');
+ hit('归位刷图队列');hit('显示或收起刷图队列');
  check(!displayed(qs)&&displayed(cfg),'独立显隐');
  hit('显示或收起刷图队列');qs.hidden=true;cfg.hidden=false;await settle();
  check(displayed(qs)&&displayed(cfg),'原生标签切换');
