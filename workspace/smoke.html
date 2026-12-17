@@ -57,9 +57,22 @@ field.value='已输入';item.onmouseover=()=>item.title='详情';
 (async()=>{
 try {
  const ui=document.querySelector('#ipoe-native').shadowRoot;
- const hit=t=>[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t).click();
+ const reveal=el=>{
+   const menu=el.closest('.menu'),group=el.closest('details');
+   if(menu?.hidden)
+     [...ui.querySelectorAll('.bar button')].find(b=>b.textContent===menu.dataset.menu).click();
+   if(group&&!group.open)group.querySelector('summary').click();
+   if(menu?.hidden||group&&!group.open)throw Error('菜单未展开');
+   return el;
+ };
+ const find=t=>{
+   const b=[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t);
+   if(!b)throw Error('缺少 '+t);
+   return b;
+ };
+ const hit=t=>reveal(find(t)).click();
  const check=(v,msg)=>{if(!v)throw Error(msg)};
- const change=i=>{const s=ui.querySelector('select');s.value=i;s.dispatchEvent(new Event('change'))};
+ const change=i=>{const s=reveal(ui.querySelector('select'));s.value=i;s.dispatchEvent(new Event('change'))};
  const inventory=document.querySelector('.bottom'),stats=main.children[1];
  const live=()=>{
    check(item===document.querySelector('.rare')&&item.parentNode===original&&main.contains(item),'节点被替换');
@@ -69,6 +82,29 @@ try {
    const before=clicks;item.click();check(clicks===before+1,'委托事件');
  };
  hit('◫ 工作区');live();
+ const opened=()=>ui.querySelector('.menu:not([hidden])');
+ const withinScreen=el=>{
+   const r=el.getBoundingClientRect();
+   check(r.left>=0&&r.top>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&
+     el.scrollWidth<=el.clientWidth+1,'菜单超出屏幕 '+el.dataset.menu);
+ };
+ withinScreen(ui.querySelector('.bar'));
+ for(const label of ['组件','工作区','窗口','设置']){
+   hit(label);
+   check(opened()?.dataset.menu===label&&ui.querySelectorAll('.menu:not([hidden])').length===1,'展开'+label);
+   withinScreen(opened());
+ }
+ document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ check(!opened(),'Esc 关闭菜单');
+ hit('组件');field.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true}));
+ check(!opened(),'点击外部关闭菜单');live();
+ hit('工作区');
+ for(const label of ['新建','复制','改名','锁定','重置','删除'])check(opened().contains(find(label)),label+'入口');
+ let confirmations=0;
+ const originalConfirm=window.confirm;
+ window.confirm=()=>{confirmations++;return false};
+ hit('重置');hit('删除');window.confirm=originalConfirm;
+ check(confirmations===2&&ui.querySelector('select').options.length===2,'取消重置与删除');
  if(innerWidth>=1100){
    check(stats.getBoundingClientRect().right<=inventory.getBoundingClientRect().left,'并排');
    hit('互换');check(stats.getBoundingClientRect().left>=inventory.getBoundingClientRect().right,'互换');
@@ -90,6 +126,16 @@ try {
  const specials=pick('.endgame-bar-group'),maps=pick('.atlas-main'),activeMap=pick('.active-map-card');
  const displayed=e=>getComputedStyle(e).display!=='none';
  const search=pick('input');search.value='红图';
+ check(find('显示或收起物品与冒险').disabled,'保留首页最后一区');
+ const locate=reveal(find('定位地图筛选与列表'));
+ check(opened().dataset.menu==='组件'&&locate.closest('details').querySelector('summary').textContent==='异界','组件分组');
+ withinScreen(opened());
+ locate.click();await settle();
+ check(!opened()&&displayed(maps)&&maps.getAnimations().length>0,'定位并高亮地图');
+ check(search.value==='红图'&&search===pick('input'),'定位保留筛选');
+ activeMap.remove();await settle();
+ check(ui.querySelector('.atlasBar small')?.textContent.includes('当前地图'),'未生成当前地图时提示');
+ pick('.atlas-side').prepend(activeMap);await settle();
  let originals=0;realm.addEventListener('click',e=>{if(e.target.tagName==='BUTTON')originals++});
  check(cfg.hidden&&displayed(cfg)&&displayed(qs),'双面板同时呈现');
  for(const b of specials.children)b.click();
@@ -107,6 +153,8 @@ try {
    hit('归位'+name);
  }
  hit('浮动装置配置');hit('浮动刷图队列');
+ hit('定位 · 装置配置');await settle();
+ check(cfg.getAnimations().length>0&&getComputedStyle(cfg).position==='fixed','窗口菜单定位浮窗');
  check(displayed(pick('.device-summary-strip'))&&displayed(pick('.device-card')),'浮动后保留配置摘要');
  hit('归位刷图队列');hit('显示或收起刷图队列');
  check(!displayed(qs)&&displayed(cfg),'独立显隐');
@@ -121,6 +169,9 @@ try {
  check(!ui.querySelector('.atlasBar')&&!ui.querySelector('.title'),'离开异界清理浮窗');
  realm.setAttribute('aria-hidden','false');await settle();
  check(!!ui.querySelector('.atlasBar'),'重新进入异界');
+ hit('全部归位');
+ for(const name of ['特殊入口','地图筛选与列表','当前地图','装置配置'])hit('显示或收起'+name);
+ check(find('显示或收起刷图队列').disabled&&displayed(newQ),'保留异界最后一区');
  hit('全部归位');hit('合回异界');
  check(!displayed(newQ)&&displayed(cfg)&&search.value==='红图'&&maps.contains(search),'恢复原生隐藏及输入');
  hit('原版');realm.remove();await settle();live();
@@ -142,6 +193,7 @@ try {
  hit('浮动战斗动画');check(getComputedStyle(arena).position==='fixed','动画浮动');hit('归位');
  hit('显示或收起战斗动画');check(!visible(arena)&&visible(dps),'单独隐藏动画');
  change(1);check(!visible(arena)&&visible(dps)&&!visible(logs)&&!visible(toolbar),'仅看统计');
+ check(find('显示或收起伤害统计').disabled,'保留战斗最后一区');
  hit('浮动伤害统计');
  dps.textContent='更新后的统计';await settle();
  check(getComputedStyle(dps).position==='fixed'&&dps===page.querySelector('.dps-panel'),'刷新后保留统计窗');

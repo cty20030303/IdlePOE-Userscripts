@@ -45,7 +45,20 @@ try{
  await ready;
  await import('./IdlePOE-workspaces.user.js');
  const ui=document.querySelector('#ipoe-native').shadowRoot;
- const hit=t=>{const b=[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t);if(!b)throw Error('缺少 '+t);b.click()};
+ const reveal=el=>{
+   const menu=el.closest('.menu'),group=el.closest('details');
+   if(menu?.hidden)
+     [...ui.querySelectorAll('.bar button')].find(b=>b.textContent===menu.dataset.menu).click();
+   if(group&&!group.open)group.querySelector('summary').click();
+   if(menu?.hidden||group&&!group.open)throw Error('菜单未展开');
+   return el;
+ };
+ const find=t=>{
+   const b=[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t);
+   if(!b)throw Error('缺少 '+t);
+   return b;
+ };
+ const hit=t=>reveal(find(t)).click();
  const check=(v,msg)=>{if(!v)throw Error(msg)};
  const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await nextTick()};
  const input=document.querySelector('input');input.value='T16';
@@ -66,7 +79,7 @@ try{
  const log=document.querySelector('.log-toolbar');
  check(getComputedStyle(log).display!=='none','显示日志');log.click();await nextTick();
  check(character.value==='事件回传','原生事件');
- const select=ui.querySelector('select');select.value='1';select.dispatchEvent(new Event('change'));
+ const select=reveal(ui.querySelector('select'));select.value='1';select.dispatchEvent(new Event('change'));
  document.querySelector('#query').click();
  check(calls===1&&input.value==='T16'&&stat.isConnected&&active.value===1&&disposed===0,'首页保留');
  check(router.currentRoute.value.path==='/'&&canvas===document.querySelector('canvas'),'路由和画布未变');

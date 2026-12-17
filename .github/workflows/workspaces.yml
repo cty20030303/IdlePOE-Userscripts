@@ -20,8 +20,11 @@ jobs:
           server=$!
           trap 'kill "$server"' EXIT
           curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8764/smoke.html >/dev/null
-          google-chrome --headless --disable-gpu --window-size=1440,900 --timeout=6000 --dump-dom http://127.0.0.1:8764/smoke.html > /tmp/workspace.html
-          grep -F '<div id="report">通过' /tmp/workspace.html
+          for size in 1440,900 360,640; do
+            google-chrome --headless --disable-gpu --window-size="$size" --timeout=6000 --dump-dom http://127.0.0.1:8764/smoke.html > /tmp/workspace.html
+            grep -F '<div id="report">' /tmp/workspace.html | head -c 500
+            grep -F '<div id="report">通过' /tmp/workspace.html
+          done
           npm install --prefix "$RUNNER_TEMP/vue-check" --ignore-scripts --no-audit --no-fund vue@3.5.13 vue-router@4.5.0
           cp "$RUNNER_TEMP/vue-check/node_modules/vue/dist/vue.global.prod.js" assets/
           cp "$RUNNER_TEMP/vue-check/node_modules/vue-router/dist/vue-router.global.prod.js" assets/

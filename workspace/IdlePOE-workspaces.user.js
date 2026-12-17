@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.6.0
-// @description  原生异界地图五区拆分、刷图队列与装置配置同屏、战斗侧栏
+// @version      0.7.0
+// @description  多级菜单、原生异界地图五区拆分、刷图队列与装置配置同屏、战斗侧栏
 // @match        https://poe.faith.wang/*
 // @grant        none
 // @noframes
@@ -126,9 +126,18 @@
     .sideRow{display:flex;gap:4px;padding:6px;align-items:center;background:#19222c;flex-wrap:wrap}
     .sideRow span{flex:1;color:#87cebb;text-align:right;padding-right:6px}
     .sideRow input{min-width:48px;flex:1}
-    .atlasBar{bottom:55px;z-index:906;border-color:#477466}
-    .atlasBar strong{color:#99deca;letter-spacing:1px;margin:0 5px}
-    .pair{display:flex;gap:1px}.pair button+button{padding:3px}
+    .menu{position:fixed;left:8px;bottom:54px;z-index:906;width:310px;max-width:calc(100vw - 16px);
+      max-height:calc(100dvh - 62px);overflow:auto;background:#17212b;border:1px solid #477466;
+      border-radius:9px;box-shadow:0 6px 24px #0008;padding:7px;font:13px/1.5 system-ui;color:#d4e2ec}
+    .menu:not([hidden]){display:grid;gap:5px}
+    .menu summary{cursor:pointer;padding:6px;color:#9edbcb;background:#21323b;border-radius:5px}
+    .menu select,.menu input{width:100%;max-width:none}
+    .menu .pair{display:flex;gap:4px;margin-top:4px}
+    .pair button:first-child{flex:1;min-width:0;text-align:left;white-space:normal}
+    .pair button:last-child{min-width:30px}
+    .menu small{display:block;padding:6px;color:#b7c5d0}
+    .bar button{padding-inline:clamp(2px,1vw,7px)}
+    @media(max-width:300px){.bar{gap:2px;font-size:11px}}
   `;
   const controls=document.createElement('div');ui.append(theme,controls);
   const current=()=>data.spaces[data.index];
@@ -350,26 +359,83 @@
     return [group,list,active,queue,config,root];
   }
   const atlasOn=()=>atlasNodes&&!battle&&!current().hidden.includes(2)&&current().atlas?.enabled;
-  function atlasToolbar(bar,s){
-    if(!atlasNodes||s.hidden.includes(2))return;
+  let activeMenu='',activeGroup='';
+  function showMenu(name){
+    activeMenu=name;
+    controls.querySelectorAll('.menu').forEach(m=>m.hidden=m.dataset.menu!==name);
+    controls.querySelectorAll('[aria-expanded]').forEach(b=>b.setAttribute('aria-expanded',String(b.textContent===name)));
+  }
+  document.addEventListener('pointerdown',e=>{
+    if(activeMenu&&!e.composedPath().some(n=>n.getRootNode?.()===ui&&n.matches?.('.bar,.menu')))showMenu('');
+  },true);
+  document.addEventListener('keydown',e=>{
+    if(activeMenu&&e.key==='Escape'){
+      e.stopPropagation();
+      controls.querySelector('[aria-expanded="true"]')?.focus();
+      showMenu('');
+    }
+  },true);
+  function menu(bar,name){
+    const b=add(bar,'button',name);
+    b.setAttribute('aria-expanded',String(activeMenu===name));
+    b.onclick=()=>showMenu(activeMenu===name?'':name);
+    const panel=add(controls,'div','','menu');
+    panel.dataset.menu=name;panel.hidden=activeMenu!==name;
+    return panel;
+  }
+  function group(parent,name){
+    const el=add(parent,'details');
+    add(el,'summary',name);
+    el.open=activeGroup===name;
+    el.ontoggle=()=>{
+      if(!el.isConnected)return;
+      if(el.open){
+        activeGroup=name;
+        for(const other of parent.children)if(other!==el)other.open=false;
+      }else if(activeGroup===name)activeGroup='';
+    };
+    return el;
+  }
+  function componentRow(parent,label,i,state,j,last){
+    const pair=add(parent,'div','','pair'),hidden=state.hidden.includes(j);
+    const locked=current().lock;
+    const locate=button(pair,(hidden?'○ ':state.windows[j]&&!(i===2&&atlasOn())?'↗ ':'✓ ')+label,()=>{
+      if(hidden)state.hidden=state.hidden.filter(v=>v!==j);
+      front=i;focus=null;activeMenu='';
+      const target=isAtlas(i)?atlasNodes[j]:nodes[i+2];
+      requestAnimationFrame(()=>{
+        if(!target.isConnected)return;
+        if(getComputedStyle(target).position!=='fixed')target.scrollIntoView({block:'nearest'});
+        target.animate([{outline:'3px solid #87cebb',outlineOffset:'-3px'},
+          {outline:'3px solid transparent',outlineOffset:'-3px'}],{duration:1100});
+      });
+    },hidden&&locked,'定位'+label);
+    if(!hidden)locate.className='on';
+    if(!hidden&&state.windows[j]&&!(i===2&&atlasOn()))locate.dataset.floating=label;
+    button(pair,hidden?'显示':'隐藏',()=>{
+      if(hidden)state.hidden=state.hidden.filter(v=>v!==j);else state.hidden.push(j);
+      focus=null;front=i;
+    },locked||(!hidden&&last),'显示或收起'+label);
+    return pair;
+  }
+  function atlasToolbar(bar,s,parent){
+    const section=group(parent,'异界');
+    if(!atlasNodes||s.hidden.includes(2)){
+      add(section,'small','请先显示物品与冒险并进入异界地图。');return;
+    }
+
     const a=s.atlas??=atlasPreset();
     const main=button(bar,a.enabled?'合回异界':'拆分异界',()=>{
       a.enabled=!a.enabled;focus=null;
     },s.lock);
-    if(!a.enabled)return;
+    if(!a.enabled){add(section,'small','请先从「窗口」选择拆分异界。');return;}
     main.className='on';
-    const tray=add(controls,'div','','bar atlasBar');
-    add(tray,'strong','异界');
+    const tray=add(section,'div','','atlasBar');
     const shown=atlasNames.filter((_,j)=>atlasNodes[j]&&!a.hidden.includes(j));
     atlasNames.forEach((label,j)=>{
-      if(!atlasNodes[j])return;
+      if(!atlasNodes[j]){add(tray,'small',label+' · 暂无地图卡片');return;}
       const i=j+atlasKey,hidden=a.hidden.includes(j);
-      const pair=add(tray,'div','','pair');
-      const toggle=button(pair,label,()=>{
-        if(hidden)a.hidden=a.hidden.filter(v=>v!==j);else a.hidden.push(j);
-        focus=null;front=i;
-      },s.lock||(!hidden&&shown.length===1),'显示或收起'+label);
-      if(!hidden)toggle.className='on';
+      const pair=componentRow(tray,label,i,a,j,shown.length===1);
       button(pair,a.windows[j]?'↙':'↗',()=>{
         const width=[610,780,380,390,440][j],height=[185,630,365,485,620][j];
         a.windows[j]=a.windows[j]?null:{
@@ -380,7 +446,7 @@
       },s.lock||hidden,(a.windows[j]?'归位':'浮动')+label);
       if(!hidden&&a.windows[j])windowBar(i);
     });
-    button(tray,'全部归位',()=>{s.atlas=atlasPreset();s.atlas.enabled=true;focus=null;},s.lock);
+    button(bar,'全部归位',()=>{s.atlas=atlasPreset();s.atlas.enabled=true;focus=null;},s.lock);
   }
   function atlasRules(rules,s){
     const a=s.atlas,root='['+atlasMark+']';
@@ -389,7 +455,6 @@
     const sideVisible=docked(2)||deviceVisible;
     const both=docked(1)&&sideVisible;
     rules.push(
-      sel('container')+'{padding-bottom:120px!important}',
       root+'{container-type:normal;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto!important;align-items:start!important}',
       root+' > .atlas-endgame-bar{flex-wrap:wrap;gap:6px;grid-area:auto / 1 / auto / -1!important}',
       root+' .endgame-bar-group{flex-wrap:wrap;align-content:flex-start}',
@@ -424,7 +489,7 @@
   function setRect(s,i,rect){
     if(isAtlas(i))s.atlas.windows[i-atlasKey]=rect;else s.windows[i]=rect;
   }
-  const viewport=()=>[innerWidth,Math.max(180,innerHeight-(atlasOn()?160:110))];
+  const viewport=()=>[innerWidth,Math.max(180,innerHeight-110)];
   // Leave the native header, controls and event ancestry in place.
   function battleRules(s,cols){
     const toolbar=sel('container')+'>.log-toolbar';
@@ -533,25 +598,30 @@
     renderSide();
     controls.replaceChildren();
     if(!nodes||!data.enabled){
+      activeMenu=activeGroup='';
       css.textContent='';
       if(nodes)button(add(controls,'div','','open'),battle?'◫ 战斗工作区':'◫ 工作区',()=>{data.enabled=true;});
       return;
     }
     const s=current(),bar=add(controls,'div','','bar');
-    const select=add(bar,'select');select.title='切换工作区';
+    const components=menu(bar,'组件'),spaces=menu(bar,'工作区'),windows=menu(bar,'窗口'),settings=menu(bar,'设置');
+    const primary=group(components,battle?'战斗':'首页');
+    if(!battle){
+      atlasToolbar(windows,s,components);
+      const companionMenu=group(components,'战斗');
+      button(companionMenu,side?'关闭战斗':'＋战斗',toggleSide).className=side?'on':'';
+      add(companionMenu,'small','在侧栏中选择光环、动画、统计、状态和日志。');
+    }
+    add(spaces,'small','当前工作区');
+    const select=add(spaces,'select');select.title='切换工作区';
     data.spaces.forEach((v,i)=>select.add(new Option(v.name,i,false,data.index===i)));
     select.onchange=()=>{data.index=Number(select.value);focus=null;save();render();};
-    if(!battle)button(bar,side?'关闭战斗':'＋战斗',toggleSide).className=side?'on':'';
-    atlasToolbar(bar,s);
     const visible=names.filter((_,i)=>nodes[i+2]&&!s.hidden.includes(i));
     names.forEach((label,i)=>{
       if(!nodes[i+2])return;
-      const pair=add(bar,'div','','pair'),hidden=s.hidden.includes(i);
-      const toggle=button(pair,label,()=>{
-        if(hidden)s.hidden=s.hidden.filter(n=>n!==i);else s.hidden.push(i);
-        focus=null;front=i;
-      },s.lock||(!hidden&&visible.length===1),'显示或收起'+label);
-      if(!hidden)toggle.className='on';
+      const hidden=s.hidden.includes(i);
+      const pair=componentRow(primary,label,i,s,i,visible.length===1);
+
       if(i===2&&atlasOn())return;
       button(pair,s.windows[i]?'↙':'↗',()=>{
         s.windows[i]=s.windows[i]?null:{x:36+i*55,y:30+i*35,w:battle?[600,520,400,520,760][i]:Math.round(innerWidth*.62),h:battle?[180,556,300,340,306][i]:530};
@@ -559,22 +629,30 @@
       },s.lock||hidden,(s.windows[i]?'归位':'浮动')+label);
       if(!hidden&&s.windows[i])windowBar(i);
     });
+    components.querySelectorAll('[data-floating]').forEach(entry=>{
+      const shortcut=add(windows,'button','定位 · '+entry.dataset.floating);
+      shortcut.onclick=entry.onclick;
+    });
+    if(!windows.childElementCount)add(windows,'small','暂无浮窗。在「组件」中点 ↗ 浮动。');
+    add(settings,'small',s.lock?'布局已锁定，可从工作区解锁。':'布局未锁定');
     if(columns(s).length===2&&innerWidth>=(battle?900:1100)){
-      button(bar,'互换',()=>{s.reverse=!s.reverse;},s.lock);
-      const split=add(bar,'input');split.type='range';split.min=25;split.max=75;
+      button(settings,'互换',()=>{s.reverse=!s.reverse;},s.lock);
+      add(settings,'small','左栏宽度');
+      const split=add(settings,'input');split.type='range';split.min=25;split.max=75;
       split.value=s.split;split.disabled=s.lock;split.title='左栏宽度';
       split.oninput=()=>{s.split=Number(split.value);position();save();};
     }
-    button(bar,s.lock?'解锁':'锁定',()=>{s.lock=!s.lock;});
+    button(spaces,s.lock?'解锁':'锁定',()=>{s.lock=!s.lock;});
     button(bar,'原版',()=>{data.enabled=false;focus=null;});
-    for(const mode of ['新建','复制','改名'])button(bar,mode,()=>edit(mode));
-    button(bar,'重置',()=>{
+    for(const mode of ['新建','复制','改名'])button(spaces,mode,()=>edit(mode));
+    button(spaces,'重置',()=>{
       if(confirm('重置当前工作区布局？')){data.spaces[data.index]=preset(s.name);focus=null;}
     },s.lock);
-    button(bar,'删除',()=>{
+    button(spaces,'删除',()=>{
       if(confirm('删除工作区「'+s.name+'」？')){data.spaces.splice(data.index,1);data.index=0;focus=null;}
     },s.lock||data.spaces.length===1);
     if(error)add(bar,'span',error);
+    bar.title='当前工作区 · '+s.name;
     position();
   }
   function sync(){
