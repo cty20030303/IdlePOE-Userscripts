@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.7.2
+// @version      0.7.3
 // @description  物品与冒险子页浮窗、多级菜单、原生异界地图五区拆分、刷图队列与装置配置同屏、战斗侧栏
 // @match        https://poe.faith.wang/*
 // @grant        none
@@ -95,6 +95,8 @@
     try{
       const raw=localStorage.getItem(key);
       if(raw)data=decode(raw);
+      // Retire only the old outer inventory window, never the battle statistics.
+      if(!battle)for(const space of data.spaces)space.windows[2]=null;
     }catch{error='原布局无法读取，本次不覆盖';}
   }
   function save(){
@@ -509,6 +511,12 @@
   // Keep each native tab pane in its original Vue tree, even when another tab is selected.
   const pageBase=8;
   let pages=[];
+  // Lazy tab panes can be present before Vue mounts their contents.
+  function populated(panel){
+    if(!panel)return false;
+    if(panel.textContent.trim())return true;
+    return !!panel.querySelector('input,select,textarea,button,canvas,img,svg,video,table,[role=grid],[role=list]');
+  }
   function findPages(home){
     const list=home?.querySelector('[role=tab][aria-controls$="-panel-backpack"]')?.closest('[role=tablist]');
     if(!list)return [];
@@ -519,17 +527,22 @@
       const node=document.getElementById(id);
       const panel=home.contains(node)?node:null;
       const label=(tab.getAttribute('aria-label')||tab.textContent).trim()||key;
-      result.push({key,label,panel,tab});
+      result.push({key,label,panel,tab,ready:populated(panel)});
     }
     return result;
   }
   const isPage=i=>!battle&&i>=pageBase;
   const isAtlas=i=>!battle&&i>=atlasKey&&i<pageBase;
   const pageRect=(s,page)=>s.pages?.find(p=>p.key===page.key)?.rect;
-  const pageVisible=(s,page)=>page.panel&&!s.hidden.includes(2)&&!(page.key==='realm'&&atlasOn())&&pageRect(s,page);
+  const pageVisible=(s,page)=>page.ready&&!s.hidden.includes(2)&&!(page.key==='realm'&&atlasOn())&&pageRect(s,page);
   function pageMenu(parent,windows,s){
     const section=group(parent,'物品与冒险');
 
+    const hidden=s.hidden.includes(2);
+    button(section,hidden?'显示标签区':'收起标签区',()=>{
+      if(hidden)s.hidden=s.hidden.filter(i=>i!==2);else s.hidden.push(2);
+      focus=null;
+    },s.lock||(!hidden&&s.hidden.length===2),'显示或收起物品与冒险');
     add(section,'small','点名称打开原生标签，点浮动可直接加载并拆出。');
     pages.forEach((page,j)=>{
       const i=pageBase+j,open=pageVisible(s,page),saved=pageRect(s,page);
@@ -541,8 +554,9 @@
       },!open&&s.lock&&s.hidden.includes(2),(open?'定位子页':'打开子页')+page.label);
       if(open){locate.dataset.floating=page.label;locate.className='on';windowBar(i);}
       const split=page.key==='realm'&&atlasOn();
-      button(row,saved?'归位':split?'请先合回异界':!page.panel?'打开并浮动':'浮动',()=>{
-        if(!saved&&(!page.panel||s.hidden.includes(2))&&!openPage(s,page))return;
+      if(saved&&!page.ready)add(section,'small',page.label+' 尚无内容，点名称重新打开原生标签。');
+      button(row,saved?'归位':split?'请先合回异界':!page.ready?'打开并浮动':'浮动',()=>{
+        if(!saved&&!openPage(s,page))return;
         setRect(s,i,saved?null:{x:24+j*18,y:20+j*14,w:Math.round(innerWidth*.55),h:560});
         front=i;focus=null;
       },s.lock||(!saved&&split),(saved?'归位子页':'浮动子页')+page.label);
@@ -598,7 +612,13 @@
     const splitAtlas=atlasOn();
     if(splitAtlas)atlasRules(rules,s);
     const ids=(splitAtlas?names.concat(atlasNames):names).map((_,i)=>i);
-    if(!battle)pages.forEach((page,j)=>{if(pageVisible(s,page))ids.push(pageBase+j);});
+    if(!battle)pages.forEach((page,j)=>{
+      if(!pageVisible(s,page))return;
+      ids.push(pageBase+j);
+      // A translated Ant tab strip otherwise clips fixed panes to the empty strip.
+      const path=sel(2)+' :is(.ant-tabs-content,.ant-tabs-content-holder):has('+sel(pageBase+j)+')';
+      rules.push(path+'{transform:none!important;contain:none!important;overflow:visible!important}');
+    });
     ids.forEach(i=>{
       if(isPage(i)){
         rules.push(sel(i).repeat(5)+'{display:block!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important;transform:none!important;min-width:0!important;min-height:0!important}');
@@ -693,7 +713,7 @@
     select.onchange=()=>{data.index=Number(select.value);focus=null;save();render();};
     const visible=names.filter((_,i)=>nodes[i+2]&&!s.hidden.includes(i));
     names.forEach((label,i)=>{
-      if(!nodes[i+2])return;
+      if(!nodes[i+2]||(!battle&&i===2))return;
       const hidden=s.hidden.includes(i);
       const pair=componentRow(primary,label,i,s,i,visible.length===1);
 
@@ -734,7 +754,7 @@
     const combat=locateBattle(),next=combat||locate();
     const atlas=next&&!combat?locateAtlas(next[4]):null;
     const found=next&&!combat?findPages(next[4]):[];
-    if(found.length===pages.length&&found.every((p,j)=>p.tab===pages[j].tab&&p.panel===pages[j].panel&&p.key===pages[j].key&&p.label===pages[j].label)&&
+    if(found.length===pages.length&&found.every((p,j)=>p.ready===pages[j].ready&&p.tab===pages[j].tab&&p.panel===pages[j].panel&&p.key===pages[j].key&&p.label===pages[j].label)&&
        (next===nodes || next?.every((e,i)=>nodes?.[i]===e))&&
        (atlas===atlasNodes||atlas?.every((e,i)=>atlasNodes?.[i]===e)))return;
     pages.forEach(p=>p.panel?.removeAttribute(mark));
