@@ -91,7 +91,7 @@ try{
  hit('放大战斗窗口');check(box.getBoundingClientRect().width>before.width,'放大战斗窗口');
  hit('还原');check(box.getBoundingClientRect().width===before.width,'还原战斗窗口');
  hit('浮动子页背包');hit('固定背包');
- const until=async fn=>{for(let n=0;n<70&&!fn();n++)await new Promise(r=>setTimeout(r,20));check(fn(),'固定页接管或释放超时');};
+ const until=async fn=>{for(let n=0;n<70&&!fn();n++)await new Promise(r=>setTimeout(r,20));check(fn(),'背包数='+bagCount.value+' 原页='+showBag.value+' 独立页='+!!document.querySelector('#ipoe-live-panel-backpack'));};
  showBag.value=false;await nextTick();
  await until(()=>document.querySelector('#ipoe-live-panel-backpack .real-bag')&&bagCount.value===1);
  character.value='接管后更新';await nextTick();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.8.3
+// @version      0.8.4
 // @description  物品与冒险子页浮窗、多级菜单、原生异界地图五区拆分、固定页独立加载、战斗浮窗
 // @match        https://poe.faith.wang/*
 // @grant        none
@@ -1072,6 +1072,10 @@
   },true);
   let queued=false;
   new MutationObserver(records=>{
+    if(retained.size&&records.some(r=>r.type==='childList'&&
+       [...retained.values()].some(rec=>r.target===rec.source||!rec.source.isConnected&&r.target===rec.home))){
+      queueMicrotask(sync);return;
+    }
     if(queued)return;
     if(nodes && nodes.every(n=>!n||n.isConnected)){
       if(!battle && !records.some(r=>nodes[4].contains(r.target)))return;
