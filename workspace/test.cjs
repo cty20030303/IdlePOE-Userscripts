@@ -17,9 +17,11 @@ test('拒绝损坏记录及异常尺寸',()=>{
   const d=initial();d.spaces[0].windows[0]={x:'invalid'};
   for(const raw of ['{','{}',JSON.stringify(d),JSON.stringify({...initial(),index:5})])assert.throws(()=>decode(raw));
 });
-test('无请求、模拟点击、复制或重建物品列表',()=>{
+test('仅允许原生标签导航，无请求、复制或重建物品列表',()=>{
   const code=require('node:fs').readFileSync(__dirname+'/IdlePOE-workspaces.user.js','utf8');
-  assert.doesNotMatch(code,/fetch\(|XMLHttpRequest|\.click\(|cloneNode|innerHTML|sessionStorage|\/api\//);
+  assert.deepEqual(code.match(/\w+\.click\(/g),['tab.click(']);
+  assert.match(code,/tab\.matches\('\[role=tab\]\[aria-controls\]'/);
+  assert.doesNotMatch(code,/fetch\(|XMLHttpRequest|cloneNode|innerHTML|sessionStorage|\/api\//);
 });
 test('战斗区三套预设互相独立，保留旧首页格式',()=>{
   const battle=initial(true),home=initial();
