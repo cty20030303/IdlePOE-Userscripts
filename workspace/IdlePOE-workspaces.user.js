@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         IdlePOE 多工作区
 // @namespace    idlepoe.wil
-// @version      0.8.1
-// @description  物品与冒险子页浮窗、多级菜单、原生异界地图五区拆分、刷图队列与装置配置同屏、战斗侧栏
+// @version      0.8.2
+// @description  物品与冒险子页浮窗、多级菜单、原生异界地图五区拆分、固定页独立加载、战斗浮窗
 // @match        https://poe.faith.wang/*
 // @grant        none
 // @noframes
@@ -22,7 +22,7 @@
   });
   const companion=()=>({parts:[2],width:410});
   const validSide=c=>c===undefined || (c && Number.isInteger(c.width)&&c.width>=320&&c.width<=720&&
-    Array.isArray(c.parts)&&new Set(c.parts).size===c.parts.length&&
+    (!c.rect||['x','y','w','h'].every(k=>Number.isFinite(c.rect[k])))&&Array.isArray(c.parts)&&new Set(c.parts).size===c.parts.length&&
     c.parts.every(i=>Number.isInteger(i)&&i>=0&&i<battleNames.length));
   const initial=(combat=false)=>({version:2,enabled:false,index:0,spaces:combat?[
     preset('战斗全览',[],5),preset('仅看统计',[0,1,3,4],5),preset('统计与日志',[0,1,3],5)
@@ -127,6 +127,10 @@
       color:#d0dbe5;border:1px solid #43515e;border-radius:8px;display:flex;flex-direction:column;
       overflow:hidden;font:13px/1.4 system-ui;box-shadow:0 5px 18px #0007}
     .sideRow{display:flex;gap:4px;padding:6px;align-items:center;background:#19222c;flex-wrap:wrap}
+    .sideRow:first-child{cursor:move;touch-action:none;user-select:none;flex-wrap:nowrap}
+    .sideRow:first-child button{padding:3px 4px}
+    .sideRow:first-child strong,.sideRow span{white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
+    .side .grip{position:absolute;right:0;bottom:0;z-index:1}
     .sideRow span{flex:1;color:#87cebb;text-align:right;padding-right:6px}
     .sideRow input{min-width:48px;flex:1}
     .bar{bottom:6px;left:50%;transform:translateX(-50%);gap:4px;padding:4px}
@@ -169,8 +173,30 @@
   }
   // Keep one live component across home layout changes.
   let side=null;
-  const sideWidth=()=>Math.min(current().companion?.width??410,Math.max(320,Math.floor(innerWidth*.48)),innerWidth);
-  const reserve=()=>side&&!current().companion?.fold&&innerWidth>=960?sideWidth()+12:0;
+  function battleBox(){
+    const c=current().companion,[w,h]=viewport();
+    return fit(c.rect||{x:w-c.width-8,y:6,w:c.width,h:h-12},w,h);
+  }
+  function positionBattle(){
+    if(!side||side.failed)return;
+    const c=current().companion,box=side.box,[w,h]=viewport();
+    const r=side.large?{x:0,y:0,w,h}:battleBox();
+    Object.assign(box.style,{left:(innerWidth-w+r.x)+'px',top:(50+r.y)+'px',width:r.w+'px',
+      height:c.fold?'auto':r.h+'px',bottom:'auto',right:'auto',zIndex:front===-1?'899':c.pin?'897':'865'});
+    side.grip.hidden=!!(c.fold||side.large||current().lock);
+    side.max.textContent=side.large?'还原':'放大';
+  }
+  function moveBattle(e,resize){
+    if(e.button!==0||e.target.closest('button')||current().lock||side.large)return;
+    const t=e.currentTarget,c=current().companion,r=battleBox();
+    t.setPointerCapture(e.pointerId);
+    t.onpointermove=p=>{
+      const x=p.clientX-e.clientX,y=p.clientY-e.clientY;
+      c.rect=fit(resize?{...r,w:r.w+x,h:r.h+y}:{...r,x:r.x+x,y:r.y+y},...viewport());
+      positionBattle();
+    };
+    t.onlostpointercapture=()=>{t.onpointermove=null;save();};
+  }
   // Resolve only the game's public, ordinary battle route, without navigating.
   async function resolveBattle(router){
     const target=router.resolve('/battle');
@@ -303,13 +329,20 @@
     const status=add(row,'span','加载中…');
     const pin=button(row,'Pin',()=>{const c=current().companion;c.pin=!c.pin;},false,'固定战斗侧栏');
     const fold=button(row,'折叠',()=>{const c=current().companion;c.fold=!c.fold;},false,'折叠战斗侧栏');
+    const max=button(row,'放大',()=>{side.large=!side.large;current().companion.fold=false;},false,'放大战斗窗口');
+    button(row,'归位',()=>{delete current().companion.rect;side.large=false;},false,'归位战斗窗口');
+    row.onpointerdown=e=>moveBattle(e,false);
+    box.addEventListener('pointerdown',()=>{front=-1;position();},true);
     button(row,'×',stopSide,false,'关闭战斗侧栏');
     const opts=add(box,'div','','sideRow');
     // Project the light DOM into the sidebar so the game's original CSS still applies.
     const slot=add(box,'slot');slot.name='battle';
     const mount=add(host,'div');mount.id='ipoe-battle-root';mount.slot='battle';
     const style=add(document.head,'style');
-    const session=side={box,pin,fold,opts,mount,style,status,text:null,last:0};
+    const grip=add(box,'div','','grip');
+    grip.onpointerdown=e=>moveBattle(e,true);
+    front=-1;
+    const session=side={box,pin,fold,max,grip,opts,mount,style,status,text:null,last:0};
     mountBattle(session);
   }
   function updateSideStyle(){
@@ -351,7 +384,7 @@
     side.pin.classList.toggle('on',!!config.pin);
     side.pin.setAttribute('aria-pressed',String(!!config.pin));
     side.fold.textContent=config.fold?'展开':'折叠';
-    box.style.width=sideWidth()+'px';
+    positionBattle();
     opts.replaceChildren();
     ['光环','动画','统计','状态','日志'].forEach((name,i)=>{
       const on=config.parts.includes(i);
@@ -360,11 +393,6 @@
       },s.lock,'战斗侧栏 · '+battleNames[i]);
       if(on)b.className='on';
     });
-    const width=add(opts,'input');width.type='range';width.title='战斗侧栏宽度';
-    width.min=320;width.max=720;width.value=config.width;width.disabled=s.lock;
-    width.oninput=()=>{
-      config.width=Number(width.value);box.style.width=sideWidth()+'px';position();save();
-    };
     updateSideStyle();
   }
   const mark='data-ipoe-native';
@@ -498,7 +526,7 @@
       button(pair,a.windows[j]?'↙':'↗',()=>{
         const width=[610,780,380,390,440][j],height=[185,630,365,485,620][j];
         a.windows[j]=a.windows[j]?null:{
-          x:j===1?24:Math.max(0,innerWidth-reserve()-width-24-(j===3?400:0)),
+          x:j===1?24:Math.max(0,innerWidth-width-24-(j===3?400:0)),
           y:[12,32,42,76,106][j],w:width,h:height
         };
         focus=null;front=i;
@@ -551,6 +579,86 @@
     if(!panel)return false;
     if(panel.textContent.trim())return true;
     return !!panel.querySelector('input,select,textarea,button,canvas,img,svg,video,table,[role=grid],[role=list]');
+  }
+  // Retain a component definition, never a detached DOM tree. Only mount a
+  // second instance once Vue has actually removed the original tab contents.
+  const retained=new Map();
+  function paneComponent(panel){
+    const root=document.querySelector('#app')?._vnode;
+    const seen=new Set(),matches=[];
+    function visit(v){
+      if(!v||typeof v!=='object'||seen.has(v))return;
+      seen.add(v);
+      const vm=v.component,el=v.el;
+      if(vm&&!vm.isUnmounted&&el&&el!==panel&&panel.contains(el)&&
+         !vm.type.__asyncLoader&&typeof vm.type==='object'&&
+         !/^(?:A?TabPane|Transition|KeepAlive|RouterView|A?Spin|A?Button)$/i.test(vm.type.name||'')){
+        const end=vm.subTree?.anchor;
+        let top=panel;
+        while(top!==el&&top.childElementCount===1)top=top.firstElementChild;
+        if((el.nodeType===1&&el===top)||
+           (el===panel.firstChild&&end===panel.lastChild)){
+          matches.push({type:vm.type,props:{...v.props},provides:vm.parent?.provides});
+          return;
+        }
+      }
+      visit(vm?.subTree);visit(v.suspense?.activeBranch);
+      if(Array.isArray(v.children))v.children.forEach(visit);
+    }
+    visit(root);
+    if(matches.length!==1)return null;
+    const info=matches[0];
+    for(const key of Object.keys(info.props))if(/^ref$|^ref_|^onVnode|^key$/.test(key))delete info.props[key];
+    return info;
+  }
+  function releasePane(rec){
+    const app=rec.app;rec.app=null;
+    try{app?.unmount();}catch{console.warn('子页释放失败');}
+    rec.mount?.remove();rec.mount=null;
+  }
+  async function revive(rec){
+    rec.pending=true;
+    try{
+      const factory=await vueFactory();
+      if(retained.get(rec.key)!==rec||!rec.home.isConnected||!data.enabled||battle||
+         populated(document.getElementById(rec.id)))return;
+      const root=document.querySelector('#app')?.__vue_app__;
+      if(!root||root!==rec.root)return;
+      const app=factory(rec.info.type,rec.info.props);
+      if(app.version!==root.version)throw Error('版本不符');
+      Object.assign(app._context.components,root._context.components);
+      Object.assign(app._context.directives,root._context.directives);
+      app._context.provides=Object.create(rec.info.provides||root._context.provides);
+      Object.defineProperties(app.config.globalProperties,Object.getOwnPropertyDescriptors(root.config.globalProperties));
+      const mount=add(rec.home,'div','','ant-tabs-tabpane');
+      mount.id='ipoe-live-panel-'+rec.key;mount.setAttribute('role','tabpanel');
+      rec.mount=mount;rec.app=app;
+      app.config.errorHandler=()=>queueMicrotask(()=>{if(rec.app===app){rec.failed=true;releasePane(rec);sync();}});
+      app.mount(mount);
+    }catch{rec.failed=true;releasePane(rec);}
+    finally{rec.pending=false;queueMicrotask(sync);}
+  }
+  function retainPages(home,found){
+    const s=current(),wanted=new Set();
+    if(home&&data.enabled&&!battle&&!s.hidden.includes(2))for(const p of found){
+      const split=p.key==='realm'&&s.atlas?.enabled;
+      if(!(split?s.atlas.windows.some((r,i)=>r?.pin&&!s.atlas.hidden.includes(i)):pageRect(s,p)?.pin))continue;
+      wanted.add(p.key);
+      let rec=retained.get(p.key);
+      if(rec&&(rec.home!==home||rec.space!==s)){releasePane(rec);retained.delete(p.key);rec=null;}
+      if(p.ready){
+        if(rec?.mount)releasePane(rec);
+        if(rec?.source===p.panel&&rec.first===p.panel.firstChild&&!rec.failed)continue;
+        const info=paneComponent(p.panel);
+        if(info)retained.set(p.key,{info,home,space:s,source:p.panel,first:p.panel.firstChild,id:p.panel.id,key:p.key,root:document.querySelector('#app')?.__vue_app__});
+        else retained.delete(p.key);
+      }else if(rec&&!rec.failed){
+        if(rec.mount&&!rec.mount.isConnected)releasePane(rec);
+        if(!rec.mount&&!rec.pending)revive(rec);
+        if(rec.mount){p.panel=rec.mount;p.ready=populated(p.panel);}
+      }
+    }
+    for(const [key,rec] of retained)if(!wanted.has(key)){retained.delete(key);releasePane(rec);}
   }
   function findPages(home){
     const list=home?.querySelector('[role=tab][aria-controls$="-panel-backpack"]')?.closest('[role=tablist]');
@@ -645,6 +753,7 @@
     return rules;
   }
   function position(){
+    positionBattle();
     const s=current(),cols=columns(s);
     const rules=battle?battleRules(s,cols):[
       sel('container')+'{width:100%!important;max-width:none!important;box-sizing:border-box;padding-bottom:72px!important}',
@@ -653,8 +762,7 @@
       sel(2)+' > .ant-card{width:100%!important;min-width:0!important;flex:auto!important}'
     ];
     if(innerWidth>=480)rules.push(sel('container')+'{padding-left:74px!important;box-sizing:border-box!important}');
-    if(reserve())rules.push(sel('container')+'{width:calc(100% - '+reserve()+'px)!important;margin-left:0!important;margin-right:auto!important;min-width:0!important;overflow-x:auto}');
-    if(!battle&&cols.length===2&&innerWidth-reserve()>=1100)rules.push('@media(min-width:1100px){'+sel('main')+
+    if(!battle&&cols.length===2&&innerWidth>=1100)rules.push('@media(min-width:1100px){'+sel('main')+
       '{grid-template-columns:minmax(0,'+s.split+'fr) minmax(0,'+(100-s.split)+'fr)!important}'+
       cols.map((i,j)=>sel('main')+'>'+sel(i)+'{grid-column:'+(j+1)+'!important;grid-row:2!important}').join('')+'}');
     const splitAtlas=atlasOn();
@@ -733,7 +841,8 @@
     };
     target.onlostpointercapture=()=>{target.onpointermove=null;save();};
   }
-  // Restore at most one missing pinned tab per close to avoid navigation loops.
+  // A close can coincide with Vue retiring the previous tab. Re-read the actual
+  // panels after the patch, and navigate at most once per user action.
   let recovery=0;
   function restorePinned(s,closed){
     const token=++recovery,home=nodes[4];
@@ -743,7 +852,8 @@
       const pins=(s.pages||[]).filter(p=>p.rect?.pin&&!p.rect.fold).map(p=>p.key).reverse();
       if(s.atlas?.enabled&&s.atlas.windows.some((r,j)=>r?.pin&&!r.fold&&!s.atlas.hidden.includes(j)))pins.push('realm');
       for(const key of new Set(pins)){
-        if(key===closed)continue;
+        const rec=retained.get(key);
+        if(key===closed||rec&&!rec.failed)continue;
         const page=live.find(p=>p.key===key);
         if(!page||page.ready&&!(key==='realm'&&s.atlas?.enabled&&!locateAtlas(home)))continue;
         if(page.tab.getAttribute('aria-selected')!=='true'&&openPage(s,page))break;
@@ -792,6 +902,7 @@
     focus=null;
   }
   function render(){
+    if(nodes&&!battle)retainPages(nodes[4],findPages(nodes[4]));
     renderSide();
     controls.replaceChildren();
     if(!nodes||!data.enabled){
@@ -814,7 +925,7 @@
       atlasToolbar(windows,s,components);
       const companionMenu=group(components,'战斗');
       button(companionMenu,side?'关闭战斗':'＋战斗',toggleSide).className=side?'on':'';
-      add(companionMenu,'small','在侧栏中选择光环、动画、统计、状态和日志。');
+      add(companionMenu,'small','拖动标题栏移动战斗窗口，拖右下角调整大小。');
     }
     add(spaces,'small','当前工作区');
     const select=add(spaces,'select');select.title='切换工作区';
@@ -844,6 +955,7 @@
       const shortcut=add(windows,'button','定位 · '+entry.dataset.floating);
       shortcut.onclick=entry.onclick;
     });
+    if(side)button(windows,'定位 · 战斗',()=>{front=-1;current().companion.fold=false;activeMenu='';});
     if(!windows.childElementCount)add(windows,'small','暂无浮窗。在「组件」中点 ↗ 浮动。');
     add(settings,'small',s.lock?'布局已锁定，可从工作区解锁。':'布局未锁定');
     if(columns(s).length===2&&innerWidth>=(battle?900:1100)){
@@ -874,7 +986,7 @@
   }
   function sync(){
     const combat=locateBattle(),next=combat||locate();
-    const atlas=next&&!combat?locateAtlas(next[4]):null;
+
     const found=next&&!combat?findPages(next[4]):[];
     if(next&&!combat&&nodes&&next[4]===nodes[4]){
       for(const old of pages){
@@ -882,6 +994,8 @@
           found.push({...old,panel:null,ready:false});
       }
     }
+    retainPages(next&&!combat&&next[4]===nodes?.[4]?next[4]:null,found);
+    const atlas=next&&!combat?locateAtlas(next[4]):null;
     if(found.length===pages.length&&found.every((p,j)=>p.ready===pages[j].ready&&p.tab===pages[j].tab&&p.panel===pages[j].panel&&p.key===pages[j].key&&p.label===pages[j].label)&&
        (next===nodes || next?.every((e,i)=>nodes?.[i]===e))&&
        (atlas===atlasNodes||atlas?.every((e,i)=>atlasNodes?.[i]===e)))return;
@@ -927,7 +1041,7 @@
     }
     queued=true;requestAnimationFrame(()=>{queued=false;sync();});
   }).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-hidden','aria-selected','hidden']});
-  window.addEventListener('pagehide',stopSide);
+  window.addEventListener('pagehide',()=>{stopSide();retainPages(null,[]);});
   window.addEventListener('pageshow',render);
   window.addEventListener('resize',render);
   sync();

@@ -11,10 +11,17 @@ const character=ref('初始'),active=ref(0);
 let calls=0,disposed=0,first=true,complete;
 const Root={setup(){return ()=>h(RouterView)}};
 const Layout={setup(){provide('character',character);return ()=>h(RouterView)}};
+const showBag=ref(true),bagCount=ref(0);
+const Bag={setup(){
+ const shared=inject('character');
+ onMounted(()=>bagCount.value++);onUnmounted(()=>bagCount.value--);
+ return ()=>h('section',{class:'real-bag'},shared.value);
+}};
 const Home={setup(){return ()=>h('div',{class:'container'},h('div',{class:'main'},[
  h('div',{class:'character-card'},'概览'),
  h('div',{class:'character-panels-host'},h('div',{class:'character-panels'},h('div',{role:'tablist'},'人物'))),
- h('div',{class:'bottom'},[h('button',{role:'tab','aria-controls':'x-panel-backpack'},'背包'),
+ h('div',{class:'bottom'},[h('div',{role:'tablist'},[h('button',{role:'tab','aria-controls':'x-panel-backpack'},'背包')]),
+ h('div',{id:'x-panel-backpack'},showBag.value?[h(Bag)]:[]),
  h('input',{placeholder:'地图筛选'}),h('button',{id:'query',onClick:()=>calls++},'查询')])
 ]))}};
 const Battle={mounted(){
@@ -74,6 +81,19 @@ try{
  const stat=document.querySelector('.dps-panel'),canvas=document.querySelector('canvas');
  check(stat?.textContent==='初始'&&active.value===1&&!ui.querySelector('iframe'),'单实例');
  check(getComputedStyle(canvas.parentNode).visibility==='hidden','默认仅统计');
+ const box=ui.querySelector('.side'),before=box.getBoundingClientRect();
+ check(box.querySelector('.grip')&&before.width>0,'战斗窗口尺寸手柄');
+ hit('放大战斗窗口');check(box.getBoundingClientRect().width>before.width,'放大战斗窗口');
+ hit('还原');check(box.getBoundingClientRect().width===before.width,'还原战斗窗口');
+ hit('浮动子页背包');hit('固定背包');
+ const until=async fn=>{for(let n=0;n<70&&!fn();n++)await new Promise(r=>setTimeout(r,20));check(fn(),'固定页接管或释放超时');};
+ showBag.value=false;await nextTick();
+ await until(()=>document.querySelector('#ipoe-live-panel-backpack .real-bag')&&bagCount.value===1);
+ character.value='接管后更新';await nextTick();
+ check(document.querySelector('#ipoe-live-panel-backpack .real-bag').textContent==='接管后更新','独立原生实例共享数据');
+ showBag.value=true;await nextTick();
+ await until(()=>!document.querySelector('#ipoe-live-panel-backpack')&&bagCount.value===1);
+ hit('关闭背包');
  hit('固定战斗侧栏');hit('折叠战斗侧栏');await settle();
  check(ui.querySelector('.side.folded')&&active.value===1&&stat.isConnected,'侧栏折叠保留实例');
  hit('展开');await settle();
