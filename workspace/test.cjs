@@ -81,3 +81,16 @@ test('无额外网页、全局路由安装或自行建立的战斗连接',()=>{
   const code=require('node:fs').readFileSync(__dirname+'/IdlePOE-workspaces.user.js','utf8');
   assert.doesNotMatch(code,/iframe|window\.open\(|\.use\(router|new (WebSocket|EventSource)|router\.(push|replace)\(/);
 });
+test('异界布局兼容旧记录，复制后独立保存区域与窗口',()=>{
+  const {atlasPreset}=require('./IdlePOE-workspaces.user.js');
+  const data=initial();
+  const a=data.spaces[0].atlas=atlasPreset();
+  a.enabled=true;a.windows[4]={x:4,y:5,w:380,h:450};a.hidden=[0,2];
+  const next=decode(JSON.stringify(data));
+  assert.deepEqual(next.spaces[0].atlas,a);
+  assert.equal(next.spaces[1].atlas,undefined);
+  for(const bad of [{hidden:[1,1]},{windows:[]},{hidden:[5]},{enabled:1}]){
+    next.spaces[0].atlas={...a,...bad};
+    assert.throws(()=>decode(JSON.stringify(next)));
+  }
+});
