@@ -2,7 +2,7 @@
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
 // @description 按背包总量定时将同名常规地图邮寄给当前角色，每封数量可调，默认 T16
-// @version 1.8
+// @version 1.9
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -39,7 +39,7 @@ SOFTWARE.
 
 const lockName='idlepoe.selfmail',key='idlepoe.selfmail.v16';
 let selfName,activeId;
-const get=()=>({low:100,cap:100,...JSON.parse(localStorage.getItem(key)||'{"low":80,"high":450,"min":5,"tier":16,"on":false,"next":0}')});
+const get=()=>({low:100,cap:100,...JSON.parse(localStorage.getItem(key)||'{"cap":500,"low":80,"high":450,"min":5,"tier":16,"on":false,"next":0}')});
 function save(changes){localStorage.setItem(key,JSON.stringify({...get(),...changes}));render()}
 const host=document.createElement('div');
 host.style.cssText='position:fixed;right:12px;top:22%;z-index:2147483646';
@@ -48,7 +48,7 @@ const ui=host.attachShadow({mode:'open'});
 ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1px solid #be9957;border-radius:7px;font:14px/2 sans-serif}summary{color:#f6cb81;cursor:pointer}input,button{background:#273c50;color:white;border:1px solid #789;padding:5px;border-radius:4px}input{width:48px}button{cursor:pointer}output{display:block;max-width:260px;line-height:1.6}</style>
 <details><summary></summary><span id="who">当前角色</span> · 仅同名常规底图<br>
 总数超过 <input type=number> 张，每 <input type=number> 分钟<br>
-只寄 T<input type=number><br>每封 <input type=number min=1 max=100> ～ <input type=number min=1 max=100> 张<br>
+只寄 T<input type=number><br>每封 <input type=number min=1 max=500> ～ <input type=number min=1 max=500> 张（最多 500）<br>
 <button>后台试选</button> <button>保存并启动</button> <button>停止</button>
 <br><button id="scan">识别地图（只读）</button><br>
 <label><input style="width:auto" type="checkbox" id="ordinary">只寄确认常规图，跳过特殊和待确认</label>
@@ -60,7 +60,7 @@ const scan=ui.querySelector('#scan'),report=ui.querySelector('#report'),regularB
 regularBox.checked=!!get().onlyRegular;
 function render(){
  const c=get();
- ui.querySelector('summary').textContent='地图自寄 1.8 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ ui.querySelector('summary').textContent='地图自寄 1.9 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
  fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.high,c.min,c.tier,c.low,c.cap][i]});
 }
@@ -465,7 +465,7 @@ async function run(dry=false,setup=false){
   if(setup){
    const [high,min,tier,low,cap]=fields.map(x=>x.valueAsNumber);
    if(![high,min,tier].every(Number.isInteger)||high<0||high>499||min<1||min>1440||tier<1||tier>17)return alert('总量 0～499，间隔 1～1440，阶级 1～17');
-   if(![low,cap].every(Number.isInteger)||low<1||low>cap||cap>100)return alert('每封张数须满足 1 ≤ 下限 ≤ 上限 ≤ 100');
+   if(![low,cap].every(Number.isInteger)||low<1||low>cap||cap>500)return alert('每封张数须满足 1 ≤ 下限 ≤ 上限 ≤ 500');
    if(!dry)fields.forEach(x=>delete x.dataset.edited);
    if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
    if(!dry){
