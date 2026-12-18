@@ -2,7 +2,7 @@
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
 // @description 按背包总量定时将同名常规地图邮寄给当前角色，每封数量可调，默认 T16
-// @version 1.9
+// @version 1.10
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -60,7 +60,7 @@ const scan=ui.querySelector('#scan'),report=ui.querySelector('#report'),regularB
 regularBox.checked=!!get().onlyRegular;
 function render(){
  const c=get();
- ui.querySelector('summary').textContent='地图自寄 1.9 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ ui.querySelector('summary').textContent='地图自寄 1.10 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
  fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.high,c.min,c.tier,c.low,c.cap][i]});
 }
@@ -250,7 +250,32 @@ function rejection(p,now){
  return {block,failed:p.ids};
 }
 // Learn only field names for a plain self-mail, never credentials or arbitrary attachments.
+const schemaKey=key+'.verifiedFormat';
+function validFormat(s){
+ return s&&['receiverName','recipientName','toName'].includes(s.to)&&
+ ['mapIds','atlasMapIds','maps','atlasMaps'].includes(s.maps)&&Array.isArray(s.extra)&&
+ s.extra.every(k=>typeof k==='string'&&/^\w+$/.test(k)&&!['__proto__','constructor','prototype',s.to,s.maps,'title','content'].includes(k));
+}
+function readFormat(){
+ try{const s=JSON.parse(localStorage.getItem(schemaKey));return validFormat(s)?s:null}catch{return null}
+}
 let schema,observed;
+function waitSelection(modal,n){
+ const matches=()=>modal.textContent.replace(/\s/g,'').includes('已选'+n+'张');
+ guard();
+ if(matches())return;
+ return new Promise((resolve,reject)=>{
+  const observer=new MutationObserver(()=>{
+   if(matches())finish();
+  });
+  const timer=setTimeout(()=>finish(Error('勾选数量不符，可能达到附件上限')),12000);
+  function finish(error){
+   clearTimeout(timer);observer.disconnect();
+   try{guard();if(error)throw error;resolve()}catch(e){reject(e)}
+  }
+  observer.observe(modal,{childList:true,characterData:true,subtree:true});
+ });
+}
 function learn(raw,p){
  try{
   const obj=JSON.parse(raw);
@@ -283,13 +308,13 @@ async function direct(c,id,ids){
  check(await identity()===id,'角色变化');
  guard();
  const p={id,ids,tier:c.tier,due:Date.now()+c.min*60000};
- save({pending:p,next:Date.now()+30000,msg:stamp('正在自寄')});
+ save({pending:p,next:Date.now()+30000,msg:stamp('批量自寄 '+ids.length+' 张')});
  const headers={'Content-Type':'application/json',Authorization:'Bearer '+(localStorage.token||sessionStorage.token).replace(/^Bearer\s+/i,'')};
  headers.CharacterId=id;
  const res=await fetch('/api/mail/send',{method:'POST',headers,body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
  const j=await res.json();
  guard();
- if(!res.ok||j.success===false){p.error=String(j.message||j.error||res.status).slice(0,220);save({pending:p});if(!/绑定|邮寄|交易/.test(p.error))schema=null}
+ if(!res.ok||j.success===false){p.error=String(j.message||j.error||res.status).slice(0,220);save({pending:p});if(!/绑定|邮寄|交易/.test(p.error)){schema=null;localStorage.removeItem(schemaKey)}}
  await reconcile(p,id);
 }
 async function reconcile(p,id){
@@ -298,7 +323,9 @@ async function reconcile(p,id){
  guard();
  const now=Date.now();
  if(!left){
-  if(observed?.shape&&!p.error&&observed.id===p.id&&observed.due===p.due)schema=observed.shape;
+  if(observed?.shape&&!p.error&&observed.id===p.id&&observed.due===p.due){
+   if(validFormat(observed.shape))localStorage.setItem(schemaKey,JSON.stringify(observed.shape));
+  }
   save({pending:null,failed:[],last:stamp('T'+p.tier+' ×'+p.ids.length+' 已移出背包'),msg:stamp('核对完成'),next:Math.max(now,p.due)});
   return;
  }
@@ -319,6 +346,8 @@ async function round(c,dry,id){
  guard();
  const pool=rank(records,c.tier,excluded,c,Date.now());
  const info='背包 '+records.size+' 张，按名称识别 T'+c.tier+' '+pool.length+' 张';
+ schema=readFormat();
+ if(dry&&schema&&pool.length>=c.low)return log(info+'，批量试选 '+Math.min(pool.length,c.cap)+' 张，未发信');
  if(!dry&&schema&&pool.length>=c.low)return direct(c,id,pool.slice(0,c.cap));
  if(records.size<c.low)return log(info+'，等待补足');
  log(info+'，核对可寄列表…');
@@ -385,7 +414,8 @@ async function round(c,dry,id){
    if(!target.has(key)||!box||box.disabled||box.checked||batch.has(key)||txt(one('.tier-badge',row))!=='T'+tier)continue;
    guard();
    box.click();batch.add(key);
-   await wait(()=>txt(modal).includes('已选'+batch.size+'张'),'勾选数量不符，可能达到附件上限');
+   await waitSelection(modal,batch.size);
+   if(batch.size%20===0){guard();log('已添加 '+batch.size+'/'+target.size+' 张');await sleep(0)}
   }
   if(batch.size===target.size)break;
   const next=nextButton();
