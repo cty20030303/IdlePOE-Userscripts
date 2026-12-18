@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
-// @description 按背包总量定时将同名常规地图邮寄给当前角色，每封 100 张，默认 T16
-// @version 1.7
+// @description 按背包总量定时将同名常规地图邮寄给当前角色，每封数量可调，默认 T16
+// @version 1.8
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -39,16 +39,16 @@ SOFTWARE.
 
 const lockName='idlepoe.selfmail',key='idlepoe.selfmail.v16';
 let selfName,activeId;
-const get=()=>JSON.parse(localStorage.getItem(key)||'{"high":450,"min":5,"tier":16,"on":false,"next":0}');
+const get=()=>({low:100,cap:100,...JSON.parse(localStorage.getItem(key)||'{"low":80,"high":450,"min":5,"tier":16,"on":false,"next":0}')});
 function save(changes){localStorage.setItem(key,JSON.stringify({...get(),...changes}));render()}
 const host=document.createElement('div');
 host.style.cssText='position:fixed;right:12px;top:22%;z-index:2147483646';
 document.body.append(host);
 const ui=host.attachShadow({mode:'open'});
 ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1px solid #be9957;border-radius:7px;font:14px/2 sans-serif}summary{color:#f6cb81;cursor:pointer}input,button{background:#273c50;color:white;border:1px solid #789;padding:5px;border-radius:4px}input{width:48px}button{cursor:pointer}output{display:block;max-width:260px;line-height:1.6}</style>
-<details><summary></summary><span id="who">当前角色</span> · 每封固定 100 张，仅同名常规底图<br>
+<details><summary></summary><span id="who">当前角色</span> · 仅同名常规底图<br>
 总数超过 <input type=number> 张，每 <input type=number> 分钟<br>
-只寄 T<input type=number> ，不足 100 张等待<br>
+只寄 T<input type=number><br>每封 <input type=number min=1 max=100> ～ <input type=number min=1 max=100> 张<br>
 <button>后台试选</button> <button>保存并启动</button> <button>停止</button>
 <br><button id="scan">识别地图（只读）</button><br>
 <label><input style="width:auto" type="checkbox" id="ordinary">只寄确认常规图，跳过特殊和待确认</label>
@@ -60,10 +60,11 @@ const scan=ui.querySelector('#scan'),report=ui.querySelector('#report'),regularB
 regularBox.checked=!!get().onlyRegular;
 function render(){
  const c=get();
- ui.querySelector('summary').textContent='地图自寄 1.7 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ ui.querySelector('summary').textContent='地图自寄 1.8 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
- fields.forEach((x,i)=>{if(ui.activeElement!==x)x.value=[c.high,c.min,c.tier][i]});
+ fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.high,c.min,c.tier,c.low,c.cap][i]});
 }
+fields.forEach(x=>x.oninput=()=>x.dataset.edited="1");
 render();
 window.addEventListener('storage',e=>{if(e.key===key)render()});
 const stamp=msg=>new Date().toLocaleTimeString()+' '+msg;
@@ -121,17 +122,24 @@ function fill(el,value){
 }
 
 // Always match the actual attachment IDs. Drops during delivery change the total.
-async function inventory(records=new Map(),verify=guard){
+async function inventory(records=new Map(),verify=guard,strict=false){
  const ids=new Set();
- let total;
+ let total,lastPage;
  for(let page=1;page<=40;page++){
   verify();
   const d=await read('atlas/backpack?page='+page+'&pageSize=100');
   if(page===1)total=Number(d.total);
-  check(d.total!=null&&Number.isInteger(total)&&total>=0&&Number(d.total)===total&&Array.isArray(d.maps),'背包正在变化');
+  check(d.total!=null&&Number.isInteger(total)&&total>=0&&(!strict||Number(d.total)===total)&&Array.isArray(d.maps),'背包正在变化');
   for(const map of d.maps){
+   if(!strict&&ids.size>=total)return ids;
+   if(!strict&&map.id&&ids.has(String(map.id)))continue;
    check(map.id&&!ids.has(String(map.id)),'地图分页变化');
    ids.add(String(map.id));records.set(String(map.id),map);
+  }
+  if(!strict){
+   if(page===1)lastPage=Math.ceil(total/Math.max(1,d.maps.length));
+   if(!d.maps.length||page>=lastPage||ids.size>=total)return ids;
+   continue;
   }
   if(ids.size===total)return ids;
   check(d.maps.length&&ids.size<total,'地图清单不完整');
@@ -248,8 +256,8 @@ function learn(raw,p){
   const obj=JSON.parse(raw);
   const fields=Object.keys(obj);
   const to=fields.find(k=>/^(receiverName|recipientName|toName)$/.test(k)&&obj[k]===selfName);
-  const maps=fields.find(k=>/^(mapIds|atlasMapIds|maps|atlasMaps)$/.test(k)&&Array.isArray(obj[k])&&obj[k].length===100&&p.ids.every(x=>obj[k].includes(x)));
-  const subject='地图 T'+p.tier+' ×100';
+  const maps=fields.find(k=>/^(mapIds|atlasMapIds|maps|atlasMaps)$/.test(k)&&Array.isArray(obj[k])&&obj[k].length===p.ids.length&&p.ids.every(x=>obj[k].includes(x)));
+  const subject='地图 T'+p.tier+' ×'+p.ids.length;
   if(!to||!maps||obj.title!==subject||obj.content!==subject)return;
   const extra=fields.filter(k=>![to,maps,'title','content'].includes(k));
   if(extra.some(k=>!/^\w+$/.test(k)||!Array.isArray(obj[k])||obj[k].length))return;
@@ -266,7 +274,7 @@ function observe(w,p){
 }
 async function direct(c,id,ids){
  const {to,maps,extra}=schema;
- const subject='地图 T'+c.tier+' ×100';
+ const subject='地图 T'+c.tier+' ×'+ids.length;
  const body={...Object.fromEntries(extra.map(k=>[k,[]])),[to]:selfName,[maps]:ids,title:subject,content:subject};
  const q=await queued();
  check(ids.every(x=>!q.has(x))&&await identity()===id,'角色或队列变化');
@@ -286,12 +294,12 @@ async function direct(c,id,ids){
 }
 async function reconcile(p,id){
  check(p.id===id,'等待原角色登录');
- const left=remaining(p.ids,await inventory());
+ const left=remaining(p.ids,await inventory(new Map(),guard,true));
  guard();
  const now=Date.now();
  if(!left){
   if(observed?.shape&&!p.error&&observed.id===p.id&&observed.due===p.due)schema=observed.shape;
-  save({pending:null,failed:[],last:stamp('T'+p.tier+' ×100 已移出背包'),msg:stamp('核对完成'),next:Math.max(now,p.due)});
+  save({pending:null,failed:[],last:stamp('T'+p.tier+' ×'+p.ids.length+' 已移出背包'),msg:stamp('核对完成'),next:Math.max(now,p.due)});
   return;
  }
  // Never replay an uncertain request. Only allow a fresh selection after two scans.
@@ -311,8 +319,8 @@ async function round(c,dry,id){
  guard();
  const pool=rank(records,c.tier,excluded,c,Date.now());
  const info='背包 '+records.size+' 张，按名称识别 T'+c.tier+' '+pool.length+' 张';
- if(!dry&&schema&&pool.length>=100)return direct(c,id,pool.slice(0,100));
- if(records.size<100)return log(info+'，等待补足');
+ if(!dry&&schema&&pool.length>=c.low)return direct(c,id,pool.slice(0,c.cap));
+ if(records.size<c.low)return log(info+'，等待补足');
  log(info+'，核对可寄列表…');
  frame=document.createElement('iframe');
  frame.style.cssText='position:fixed;left:-3000px;top:0;width:1300px;height:900px;opacity:0;pointer-events:none';
@@ -352,22 +360,22 @@ async function round(c,dry,id){
    candidates.set(key,{...m,tier,name:tier+'阶地图'});
   }
   pages.push(first);
-  if(candidates.size>=100&&!c.failed?.length)break;
+  if(candidates.size>=c.cap&&!c.failed?.length)break;
   const next=nextButton();
   if(!next||next.disabled)break;
   next.click();await wait(()=>ready()&&rows()[0].dataset.rowKey!==first,'读取邮寄列表翻页失败');
  }
  const detail='背包 '+records.size+'，已查 '+seen.size+'，可选 T'+tier+' '+candidates.size+'，队列 '+stats.queue+'，不可勾选 '+stats.disabled+'，受限 '+stats.blocked+'，其他 '+stats.other+'，编号未匹配 '+stats.unknown;
- if(candidates.size<100)return log(detail+'，等待补足');
- const target=new Set(rank(candidates,tier,excluded,c,Date.now()).slice(0,100));
- if(target.size!==100)return log(detail+'，等待补足');
- if(dry)return log(detail+'，试选 100 张，未发信');
+ if(candidates.size<c.low)return log(detail+'，等待补足');
+ const target=new Set(rank(candidates,tier,excluded,c,Date.now()).slice(0,c.cap));
+ if(target.size<c.low)return log(detail+'，等待补足');
+ if(dry)return log(detail+'，试选 '+target.size+' 张，未发信');
  log(detail+'，正在添加附件');
  if(pages.length>1){
   const first=one('.ant-pagination-item-1',modal);
   check(first,'无法返回附件首页');
   first.click();
-  await wait(()=>ready()&&rows()[0].dataset.rowKey===pages[0],'地图列表变化，重新核对');
+  await wait(()=>ready()&&one('.ant-pagination-item-1.ant-pagination-item-active',modal),'地图列表变化，重新核对');
  }
  for(let i=0;i<pages.length;i++){
   await wait(ready,'无法读取附件列表');
@@ -379,12 +387,12 @@ async function round(c,dry,id){
    box.click();batch.add(key);
    await wait(()=>txt(modal).includes('已选'+batch.size+'张'),'勾选数量不符，可能达到附件上限');
   }
-  if(batch.size===100)break;
+  if(batch.size===target.size)break;
   const next=nextButton();
   if(!next||next.disabled)break;
   next.click();await wait(()=>ready()&&rows()[0].dataset.rowKey!==first,'附件翻页失败');
  }
- if(batch.size!==100)return log(detail+'，实际选中 '+batch.size+'，库存变化，下轮重查');
+ if(batch.size<c.low)return log(detail+'，实际选中 '+batch.size+'，库存变化，下轮重查');
  button('确定',modal).click();
  await wait(()=>!one('.ant-modal'),'附件未确认');
  const field=receiver();
@@ -425,7 +433,7 @@ async function round(c,dry,id){
  guard();
  check(get().on&&!get().pending,'已停止');
  const ids=[...batch];
- check(remaining(ids,await inventory())===100,'附件已变化');
+ check(ids.every(x=>target.has(x))&&ids.length<=c.cap,'附件已变化');
  guard();
  check(self()&&await identity()===id,'收件人或角色变化');
  guard();
@@ -455,13 +463,15 @@ async function run(dry=false,setup=false){
   if(!lock)return;
   let c=get();
   if(setup){
-   const [high,min,tier]=fields.map(x=>x.valueAsNumber);
+   const [high,min,tier,low,cap]=fields.map(x=>x.valueAsNumber);
    if(![high,min,tier].every(Number.isInteger)||high<0||high>499||min<1||min>1440||tier<1||tier>17)return alert('总量 0～499，间隔 1～1440，阶级 1～17');
+   if(![low,cap].every(Number.isInteger)||low<1||low>cap||cap>100)return alert('每封张数须满足 1 ≤ 下限 ≤ 上限 ≤ 100');
+   if(!dry)fields.forEach(x=>delete x.dataset.edited);
    if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
    if(!dry){
-    save({high,min,tier,onlyRegular:regularBox.checked,on:true,next:0,version:crypto.randomUUID()});
+    save({high,min,tier,low,cap,onlyRegular:regularBox.checked,on:true,next:0,version:crypto.randomUUID()});
     c=get();
-   }else c={...c,high,min,tier,onlyRegular:regularBox.checked};
+   }else c={...c,high,min,tier,low,cap,onlyRegular:regularBox.checked};
   }
   if(!dry&&(!c.on||Date.now()<c.next))return;
   version=c.version;
