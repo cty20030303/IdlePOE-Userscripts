@@ -2,7 +2,7 @@
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
 // @description 按背包总量定时将同名常规地图邮寄给当前角色，只寄超出保留量的部分，默认 T16
-// @version 1.13
+// @version 1.14
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -67,7 +67,7 @@ ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1p
 每轮一封，最多 500 张，只寄符合条件的地图<br>
 <div id="legacy" style="color:#f6cb81"></div>
 <button>后台试选</button> <button>保存并启动</button> <button>停止</button>
-<br><button id="scan">识别地图（只读）</button><br>
+<br><button id="scan">识别地图（只读）</button> <button id="inspect">原始数据</button><br>
 <label><input style="width:auto" type="checkbox" id="ordinary">只寄确认常规图，跳过特殊和待确认</label>
 <div style="font-size:12px">勾选后点「保存并启动」生效</div>
 <pre id="report" style="max-height:32vh;overflow:auto;white-space:pre-wrap;margin:0;font:13px/1.6 sans-serif"></pre>
@@ -78,7 +78,7 @@ regularBox.checked=!!get().onlyRegular;
 function render(){
  const c=get();
  ui.querySelector('#legacy').textContent=c.high===c.keep+1&&c.cap===500?'':'旧设置：达到 '+c.high+' 张触发，每封最多 '+c.cap+' 张。保存后切换到新规则。';
- ui.querySelector('summary').textContent='地图自寄 1.13 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ ui.querySelector('summary').textContent='地图自寄 1.14 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
  fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.keep,c.min,c.tier][i]});
 }
@@ -584,6 +584,64 @@ async function run(dry=false,setup=false){
   finally{frame?.remove();frame=doc=null}
  });
 }
+// Read-only inspector. Keep the two source records separate from local labels.
+async function inspectMap(records,id,verify){
+ const item=records.get(id);
+ check(item&&String(item.id)===id,'请先选择地图');
+ verify();
+ const data=await read('atlas/map/'+encodeURIComponent(id));
+ verify();
+ const detail=data.map??data.atlasMap??data;
+ check(String(detail.id)===id,'详情编号不一致，请重新打开');
+ return JSON.stringify({id,背包原始记录:item,单件详情原始数据:data},null,2);
+}
+ui.querySelector('#inspect').onclick=async()=>{
+ const dialog=document.createElement('dialog');
+ dialog.style.cssText='width:min(720px,88vw);background:#162330;color:white;border:1px solid #be9957;border-radius:8px;font:14px/1.7 sans-serif';
+ dialog.innerHTML=`<button style="float:right" id="close">关闭</button><b>地图原始数据 · 只读</b>
+ <p>列表中的分类为脚本初判。下方保留游戏返回的原字段，未合并或补值。</p>
+ <input type="search" placeholder="名称、编号、标签或字段" style="width:60%"> <button id="copy" disabled>复制完整数据</button>
+ <div id="status">读取背包中…</div>
+ <select size="5" style="width:100%;background:#273c50;color:white"></select>
+ <textarea readonly spellcheck="false" style="box-sizing:border-box;width:100%;height:42vh;background:#101923;color:white;font:13px/1.5 monospace"></textarea>`;
+ ui.append(dialog);
+ const find=q=>dialog.querySelector(q),query=find('input'),list=find('select'),out=find('textarea'),status=find('#status'),copy=find('#copy');
+ const character=localStorage.character_id,records=new Map();
+ let seq=0,rows=[];
+ const verify=()=>check(dialog.open&&localStorage.character_id===character,'角色变化，请重新打开');
+ find('#close').onclick=()=>dialog.close();
+ dialog.onclose=()=>{seq++;dialog.remove()};
+ dialog.showModal();
+ copy.onclick=async()=>{
+  try{await navigator.clipboard.writeText(out.value);status.textContent='已复制本张地图的两份数据'}
+  catch{out.select();status.textContent='已全选，请按 ⌘C 或 Ctrl+C 复制'}
+ };
+ list.onchange=async()=>{
+  const n=++seq,id=list.value;
+  copy.disabled=true;out.value='';status.textContent='正在核对编号…';
+  try{
+   const json=await inspectMap(records,id,verify);
+   if(seq!==n)return;
+   out.value=json;out.scrollTop=0;copy.disabled=false;status.textContent='编号已核对 · '+id;
+  }catch(e){if(seq===n)status.textContent=e.message}
+ };
+ function filter(){
+  seq++;copy.disabled=true;out.value='';list.replaceChildren();
+  const term=query.value.trim().toLowerCase();
+  for(const [id,label,search] of rows)if(search.includes(term))list.add(new Option(label,id));
+  list.selectedIndex=-1;status.textContent='匹配 '+list.length+' / '+rows.length+' 张，点选一张查看详情';
+ }
+ try{
+  await inventory(records,verify);verify();
+  rows=Array.from(records,([id,m])=>{
+   const t=m.mapTier??m.tier??m.baseMap?.tier??m.data?.mapTier??m.data?.tier??m.data?.baseMap?.tier;
+   const name=m.baseMap?.name||m.data?.baseMap?.name||m.baseName||m.name||m.data?.name||'未提供名称';
+   const label=['T'+(t??'?'),name,classify(m).join('/'),id].join(' · ');
+   return [id,label,(label+' '+JSON.stringify(m)).toLowerCase()];
+  });
+  query.oninput=filter;filter();
+ }catch(e){status.textContent=e.message}
+};
 scan.onclick=async()=>{
  scan.disabled=true;report.textContent='正在读取地图…';
  try{
