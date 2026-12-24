@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
-// @description 按背包总量定时将同名常规地图邮寄给当前角色，达到触发量后仅寄出超过保留量的部分，默认 T16
-// @version 1.11
+// @description 按背包总量定时将同名常规地图邮寄给当前角色，只寄超出保留量的部分，默认 T16
+// @version 1.13
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -40,7 +40,7 @@ SOFTWARE.
 const lockName='idlepoe.selfmail',key='idlepoe.selfmail.v16';
 let selfName,activeId;
 function get(){
- const defaults={high:400,keep:100,cap:500,min:5,tier:16,on:false,next:0};
+ const defaults={high:101,keep:100,cap:500,min:5,tier:16,on:false,next:0};
  const saved=JSON.parse(localStorage.getItem(key)||'null');
  if(!saved)return defaults;
  if(saved.keep==null){
@@ -62,8 +62,10 @@ document.body.append(host);
 const ui=host.attachShadow({mode:'open'});
 ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1px solid #be9957;border-radius:7px;font:14px/2 sans-serif}summary{color:#f6cb81;cursor:pointer}input,button{background:#273c50;color:white;border:1px solid #789;padding:5px;border-radius:4px}input{width:48px}button{cursor:pointer}output{display:block;max-width:260px;line-height:1.6}</style>
 <details><summary></summary><span id="who">当前角色</span> · 仅同名常规底图<br>
-背包达到 <input type=number> 张触发，每 <input type=number> 分钟检查<br>
-只寄 T<input type=number>，全背包保留 <input type=number min=0 max=499> 张<br>每封最多 <input type=number min=1 max=500> 张（每轮一封）<br>
+全背包保留 <input type=number min=0 max=499> 张，超出就寄<br>
+每 <input type=number> 分钟检查，只寄 T<input type=number><br>
+每轮一封，最多 500 张，只寄符合条件的地图<br>
+<div id="legacy" style="color:#f6cb81"></div>
 <button>后台试选</button> <button>保存并启动</button> <button>停止</button>
 <br><button id="scan">识别地图（只读）</button><br>
 <label><input style="width:auto" type="checkbox" id="ordinary">只寄确认常规图，跳过特殊和待确认</label>
@@ -75,9 +77,10 @@ const scan=ui.querySelector('#scan'),report=ui.querySelector('#report'),regularB
 regularBox.checked=!!get().onlyRegular;
 function render(){
  const c=get();
- ui.querySelector('summary').textContent='地图自寄 1.11 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ ui.querySelector('#legacy').textContent=c.high===c.keep+1&&c.cap===500?'':'旧设置：达到 '+c.high+' 张触发，每封最多 '+c.cap+' 张。保存后切换到新规则。';
+ ui.querySelector('summary').textContent='地图自寄 1.13 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
- fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.high,c.min,c.tier,c.keep,c.cap][i]});
+ fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.keep,c.min,c.tier][i]});
 }
 fields.forEach(x=>x.oninput=()=>x.dataset.edited="1");
 render();
@@ -195,8 +198,11 @@ const kinds={
  "memory_incarnation": "回忆化形",
  "atlas_anomaly": "异界异象"
 };
+const details=new WeakMap();
 function classify(m){
  const tags=new Set(),layers=[m,m.data,m.raw,m.raw?.data].filter(Boolean);
+ const detail=details.get(m);
+ if(detail)layers.push(detail,...[detail.data].filter(Boolean));
  let regular=false,fixedKnown=false,unknown=false;
  for(const x of layers){
   const k=x.mapKind??x.map_kind;
@@ -209,15 +215,52 @@ function classify(m){
   if(['altered_distant_memory','augmented_distant_memory','twisted_distant_memory','rewritten_distant_memory','cortex'].includes(base))tags.add('虚空忆境地图');
   if(x.uniqueMapId||x.unique_map_id||x.isUnique===true||Number(x.rarity)===4)tags.add('暗金地图');
   const fx=x.fixedMagics??x.fixed_magics;
+  if(Array.isArray(fx)&&fx.length)unknown=true;
   if(fx&&typeof fx==='object'&&!Array.isArray(fx)){
    fixedKnown=true;
    for(const [id,label] of [['19665','回忆影响'],['19658','裂界守卫'],['19659','征服者']])
     if(Object.hasOwn(fx,id))tags.add(label);
   }
  }
+ // Only a full, matching detail can supply omitted defaults.
+ if(detail){
+  const base=detail.baseMap??detail.data?.baseMap;
+  const tier=Number(detail.mapTier??detail.tier??base?.tier??detail.data?.mapTier??detail.data?.tier);
+  const rarity=Number(detail.rarity??detail.data?.rarity);
+  const sameBase=tier>0&&tier<=17&&String(base?.name||'').replace(/\s/g,'')===tier+'阶地图';
+  if(sameBase&&[1,2,3].includes(rarity)&&allowed(detail)){
+   regular=true;
+   const fx=detail.fixedMagics??detail.fixed_magics??detail.data?.fixedMagics??detail.data?.fixed_magics;
+   if(fx==null||(Array.isArray(fx)&&!fx.length))fixedKnown=true;
+  }else unknown=true;
+ }
  return tags.size?[...tags]:[regular&&fixedKnown&&!unknown?'常规':'待确认'];
 }
 const ordinary=m=>classify(m)[0]==='常规';
+async function resolveMaps(records,verify,progress,tier,excluded=new Set(),limit=Infinity){
+ let found=0,attempts=0,unresolved=0;
+ for(const [id,m] of records){
+  const t=Number(m.mapTier??m.tier??m.baseMap?.tier??m.data?.mapTier??m.data?.tier??m.data?.baseMap?.tier);
+  if(excluded.has(id)||(tier&&t&&t!==tier)||classify(m)[0]!=='待确认')continue;
+  verify();
+  if(attempts%10===0)progress('正在核对地图详情 · 已查 '+attempts+' 张，确认常规 '+found+' 张');
+  const d=await read('atlas/map/'+encodeURIComponent(id));
+  verify();
+  const detail=d.map??d.atlasMap??d;
+  check(String(detail.id)===id,'地图详情编号不一致');
+  const dt=Number(detail.mapTier??detail.tier??detail.baseMap?.tier??detail.data?.mapTier??detail.data?.tier??detail.data?.baseMap?.tier);
+  if(!t||t===dt)details.set(m,detail);
+  attempts++;
+  if(ordinary(m)){
+   if(!tier||dt===tier)found++;
+   unresolved=0;
+  }else if(classify(m)[0]==='待确认'){
+   if(++unresolved>=5)break;
+  }else unresolved=0;
+  if(found>=limit)break;
+  await sleep(120);
+ }
+}
 function typeReport(records){
  const counts=new Map(),rows=[];
  for(const [id,m] of records){
@@ -361,6 +404,8 @@ async function round(c,dry,id){
  await inventory(records);
  const excluded=await queued();
  guard();
+ const missing=limit-rank(records,c.tier,excluded,c,Date.now()).length;
+ if(c.onlyRegular&&missing>0)await resolveMaps(records,guard,log,c.tier,excluded,missing);
  const pool=rank(records,c.tier,excluded,c,Date.now());
  const info='背包 '+n+' 张，按名称识别 T'+c.tier+' '+pool.length+' 张';
  schema=readFormat();
@@ -510,9 +555,9 @@ async function run(dry=false,setup=false){
   if(!lock)return;
   let c=get();
   if(setup){
-   const [high,min,tier,keep,cap]=fields.map(x=>x.valueAsNumber);
-   if(![high,min,tier].every(Number.isInteger)||high<1||high>500||min<1||min>1440||tier<1||tier>17)return alert('触发量 1～500，间隔 1～1440，阶级 1～17');
-   if(![keep,cap].every(Number.isInteger)||keep<0||keep>=high||cap<1||cap>500)return alert('保留量须在 0 到触发量以下，每封上限 1～500');
+   const [keep,min,tier]=fields.map(x=>x.valueAsNumber);
+   if(![keep,min,tier].every(Number.isInteger)||keep<0||keep>499||min<1||min>1440||tier<1||tier>17)return alert('保留量 0～499，间隔 1～1440，阶级 1～17');
+   const high=keep+1,cap=500;
    if(!dry)fields.forEach(x=>delete x.dataset.edited);
    if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
    if(!dry){
@@ -545,6 +590,7 @@ scan.onclick=async()=>{
   const character=localStorage.character_id,records=new Map();
   const verify=()=>check(localStorage.character_id===character,'角色变化，请重新识别');
   await inventory(records,verify);verify();
+  await resolveMaps(records,verify,msg=>report.textContent=msg);
   report.textContent=typeReport(records);
  }catch(e){report.textContent='识别失败 · '+e.message}
  finally{scan.disabled=false}
