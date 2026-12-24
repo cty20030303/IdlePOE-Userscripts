@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
-// @description 按背包总量定时将指定阶级的常规地图邮寄给当前角色，只寄超出保留量的部分，默认 T16
-// @version 1.17
+// @description 按背包总量定时将指定阶级的常规地图邮寄给指定角色，只寄超出保留量的部分，默认 T16
+// @version 1.18
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -37,20 +37,25 @@ SOFTWARE.
 (()=>{
 'use strict';
 
-const lockName='idlepoe.selfmail',key='idlepoe.selfmail.v16';
+const lockName='idlepoe.selfmail',legacyKey='idlepoe.selfmail.v16';
+let key='',owner='',loading=false,busy=false;
+function validRecipient(name,sender){
+ return typeof name==='string'&&!!name.trim()&&name===name.trim()&&!!sender&&
+  name.normalize('NFKC').toLowerCase()!==sender.normalize('NFKC').toLowerCase();
+}
 let selfName,activeId;
 function get(){
  const defaults={policy:2,high:450,keep:20,cap:500,min:5,tier:16,on:false,next:0};
- const saved=JSON.parse(localStorage.getItem(key)||'null');
- if(!saved)return defaults;
- // Old keep applied to all maps, so it cannot be reused for the eligible pool.
- if(saved.policy!==2)Object.assign(saved,{policy:2,high:450,keep:20,cap:500});
- return {...defaults,...saved};
+ const saved=key&&JSON.parse(localStorage.getItem(key)||'null');
+ if(saved)return {...defaults,...saved};
+ const old=JSON.parse(localStorage.getItem(legacyKey)||'null');
+ if(old?.policy===2)for(const k of ['high','keep','min','tier'])defaults[k]=old[k]??defaults[k];
+ return {...defaults,recipient:'',msg:'填写另一角色的完整名称后保存并启动'};
 }
 function limitFor(total,available,c){
  return total<c.high?0:Math.min(c.cap,Math.max(0,available-c.keep));
 }
-function save(changes){localStorage.setItem(key,JSON.stringify({...get(),...changes}));render()}
+function save(changes){if(!key)return;localStorage.setItem(key,JSON.stringify({...get(),...changes}));render()}
 const host=document.createElement('div');
 host.style.cssText='position:fixed;right:12px;top:22%;z-index:2147483646';
 document.body.append(host);
@@ -77,6 +82,8 @@ summary:focus-visible{outline:2px solid #f6cb81;outline-offset:-3px}
 <circle cx="21" cy="20" r="7.5" fill="#162330"/>
 <path class="on" fill="var(--state)" d="M18 14.8L26 20l-8 5.2Z"/><rect class="off" x="17" y="16" width="8" height="8" rx="1" fill="var(--state)"/>
 </svg><span id="caption"></span></summary><span id="who">当前角色</span> · 仅寄常规地图<br>
+<label>收件人 <input id="recipient" type="text" autocomplete="off" style="width:215px" placeholder="另一个账号的完整角色名"></label>
+<div id="route" style="color:#f6cb81;overflow-wrap:anywhere"></div>
 <div id="stock" style="background:#0e1a25;padding:6px 9px;border-radius:5px;line-height:1.65;white-space:pre-line">正在统计…</div>
 背包达到 <input type=number min=1 max=500> 张触发（含队列）<br>
 可邮寄地图保留 <input type=number min=0 max=499> 张<br>
@@ -137,9 +144,18 @@ bar.addEventListener('click',e=>{
  if(suppressClick&&e.detail){e.preventDefault();e.stopPropagation()}
  suppressClick=false;
 });
+const recipient=ui.querySelector('#recipient');
+recipient.oninput=()=>{
+ recipient.dataset.edited='1';
+ if(get().on)save({on:false,version:crypto.randomUUID(),msg:'已暂停，请核对收件人并保存启动'});
+ render();
+};
 function render(){
  const c=get();
- const caption='地图自寄 1.17 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ recipient.disabled=start.disabled=preview.disabled=stop.disabled=!key;
+ if(!recipient.dataset.edited)recipient.value=c.recipient||'';
+ ui.querySelector('#route').textContent=recipient.dataset.edited?'收件人修改后需保存并启动':c.recipient?(c.on?'正在寄往 ':'已保存目标 ')+c.recipient:'';
+ const caption='地图邮寄 1.18 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  bar.dataset.on=String(!!c.on);
  bar.title=caption+'（点击展开或收起，拖动移位）';
  bar.setAttribute('aria-label',caption);
@@ -175,7 +191,8 @@ async function identity(){
  check(!activeId||(activeId===id&&selfName===c.name),'角色变化，本轮取消');
  activeId=id;
  selfName=c.name;
- ui.querySelector('#who').textContent='自寄给 '+selfName;
+ check(!owner||owner===id,'发件角色已变化');
+ ui.querySelector('#who').textContent='发件人 '+selfName;
  return id;
 }
 async function count(){
@@ -190,7 +207,7 @@ const clean=()=>['货币','材料','装备','技能石','封魔之玉'].every(k=
 const empty=()=>title()&&!title().value&&content()&&!content().value&&receiver()&&!receiver().value&&!selected()&&clean()&&doc.body.innerText.includes('未添加地图')&&!one('.ant-modal');
 
 let version;
-function guard(){check(get().version===version,'任务已取消')}
+function guard(){check(owner&&(!localStorage.character_id||owner===localStorage.character_id)&&get().version===version,'任务已取消')}
 async function queued(){
  const s=await read('atlas/session');
  check(Array.isArray(s.queue),'队列读取失败');
@@ -330,7 +347,7 @@ function rejection(p,now){
  return {block,failed:p.ids};
 }
 // Learn only field names for a plain self-mail, never credentials or arbitrary attachments.
-const schemaKey=key+'.verifiedFormat';
+const schemaKey=legacyKey+'.verifiedFormat';
 function validFormat(s){
  return s&&['receiverName','recipientName','toName'].includes(s.to)&&
  ['mapIds','atlasMapIds','maps','atlasMaps'].includes(s.maps)&&Array.isArray(s.extra)&&
@@ -360,7 +377,7 @@ function learn(raw,p){
  try{
   const obj=JSON.parse(raw);
   const fields=Object.keys(obj);
-  const to=fields.find(k=>/^(receiverName|recipientName|toName)$/.test(k)&&obj[k]===selfName);
+  const to=fields.find(k=>/^(receiverName|recipientName|toName)$/.test(k)&&obj[k]===p.recipient);
   const maps=fields.find(k=>/^(mapIds|atlasMapIds|maps|atlasMaps)$/.test(k)&&Array.isArray(obj[k])&&obj[k].length===p.ids.length&&p.ids.every(x=>obj[k].includes(x)));
   const subject='地图 T'+p.tier+' ×'+p.ids.length;
   if(!to||!maps||obj.title!==subject||obj.content!==subject)return;
@@ -385,10 +402,11 @@ async function direct(c,id,ids){
  if(!ids.length)return log('库存回落');
  check(await identity()===id,'角色变化');
  guard();
+ check(validRecipient(c.recipient,selfName)&&get().recipient===c.recipient,'收件人变化');
  const subject='地图 T'+c.tier+' ×'+ids.length;
- const body={...Object.fromEntries(extra.map(k=>[k,[]])),[to]:selfName,[maps]:ids,title:subject,content:subject};
- const p={id,ids,tier:c.tier,due:Date.now()+c.min*60000};
- save({pending:p,next:Date.now()+30000,msg:stamp('批量自寄 '+ids.length+' 张')});
+ const body={...Object.fromEntries(extra.map(k=>[k,[]])),[to]:c.recipient,[maps]:ids,title:subject,content:subject};
+ const p={id,ids,recipient:c.recipient,tier:c.tier,due:Date.now()+c.min*60000};
+ save({pending:p,next:Date.now()+30000,msg:stamp('寄给 '+c.recipient+' · '+ids.length+' 张')});
  const headers={'Content-Type':'application/json',Authorization:'Bearer '+(localStorage.token||sessionStorage.token).replace(/^Bearer\s+/i,'')};
  headers.CharacterId=id;
  const res=await fetch('/api/mail/send',{method:'POST',headers,body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
@@ -407,7 +425,7 @@ async function reconcile(p,id){
   if(observed?.shape&&!p.error&&observed.id===p.id&&observed.due===p.due){
    if(validFormat(observed.shape))localStorage.setItem(schemaKey,JSON.stringify(observed.shape));
   }
-  save({pending:null,failed:[],last:stamp('T'+p.tier+' ×'+p.ids.length+' 已移出背包'),msg:stamp('核对完成'),next:Math.max(now,p.due)});
+  save({pending:null,failed:[],last:stamp('寄往 '+p.recipient+' · T'+p.tier+' ×'+p.ids.length+' 已移出背包'),msg:stamp('核对完成'),next:Math.max(now,p.due)});
   return;
  }
  // Never replay an uncertain request. Only allow a fresh selection after two scans.
@@ -545,22 +563,22 @@ async function round(c,dry,id){
  await wait(()=>!one('.ant-modal'),'附件未确认');
  const field=receiver();
  field.closest('.ant-select-selector').dispatchEvent(new doc.defaultView.MouseEvent('mousedown',{bubbles:true}));
- fill(field,selfName);
+ fill(field,c.recipient);
  const option=await wait(()=>all('.ant-select-item-option').find(x=>{
   const label=x.innerText.trim();
-  return label===selfName||(label.startsWith(selfName)&&/^\s+Lv\.?\s*\d+$/i.test(label.slice(selfName.length)));
- }),'未精确匹配当前角色');
+  return label===c.recipient||(label.startsWith(c.recipient)&&/^\s+Lv\.?\s*\d+$/i.test(label.slice(c.recipient.length)));
+ }),'未精确匹配收件角色');
  check(field.getAttribute('aria-expanded')==='true','收件人候选列表未展开');
  option.click();
  await wait(()=>field.getAttribute('aria-expanded')==='false','候选项未选中');
  title().focus();
- const self=()=>{
+ const matched=()=>{
   const input=receiver();
-  return input===field && input.value===selfName &&
+  return input===field && input.value===c.recipient &&
    input.getAttribute('aria-expanded')==='false' &&
    input.closest('.ant-select')?.classList.contains('ant-select-status-success');
  };
- await wait(self,'收件人姓名或表单验证未通过');
+ await wait(matched,'收件人姓名或表单验证未通过');
  const subject='地图 T'+tier+' ×'+batch.size;
  fill(title(),subject);fill(content(),subject);
 
@@ -572,7 +590,7 @@ async function round(c,dry,id){
  check(await identity()===id,'角色变化');
  guard();
  const attachments=all('.atlas-map-ref',title().closest('form')||doc);
- check(self()&&clean()&&title().value===subject&&content().value===subject&&attachments.length===batch.size&&attachments.every(x=>txt(one('.tier-badge',x))==='T'+tier),'附件或收件人校验失败');
+ check(matched()&&clean()&&title().value===subject&&content().value===subject&&attachments.length===batch.size&&attachments.every(x=>txt(one('.tier-badge',x))==='T'+tier),'附件或收件人校验失败');
  const send=button('发送',title().closest('form')||doc);
  check(send,'发送按钮不可用');
 
@@ -583,10 +601,10 @@ async function round(c,dry,id){
  const ids=[...batch];
  check(ids.every(x=>target.has(x))&&ids.length<=limit,'附件已变化');
  guard();
- check(self()&&await identity()===id,'收件人或角色变化');
+ check(matched()&&await identity()===id,'收件人或角色变化');
  guard();
  const now=Date.now();
- const p={id,ids,tier,due:now+c.min*60000};
+ const p={id,ids,recipient:c.recipient,tier,due:now+c.min*60000};
  save({pending:p,next:now+30000,msg:stamp('已准备提交，自动核对中')});
  observed=p;observe(frame.contentWindow,p);
  send.click();
@@ -598,7 +616,7 @@ async function round(c,dry,id){
   if(error){p.error=error.innerText.slice(0,220);save({pending:p});break}
   if(empty()||one('.ant-message-success')||!title())break;
   const dialog=one('.ant-modal-confirm,.ant-popconfirm');
-  if(dialog&&!confirmed&&/发送|寄送/.test(txt(dialog))&&dialog.innerText.includes(selfName)&&self()){
+  if(dialog&&!confirmed&&/发送|寄送/.test(txt(dialog))&&dialog.innerText.includes(c.recipient)&&matched()){
    const ok=button('确定',dialog)||button('确认',dialog)||button('确认发送',dialog);
    if(ok){confirmed=true;ok.click()}
   }
@@ -608,36 +626,49 @@ async function round(c,dry,id){
 async function run(dry=false,setup=false){
  if(!navigator.locks)return log('当前浏览器不支持多页互斥');
  await navigator.locks.request(lockName,{ifAvailable:true},async lock=>{
-  if(!lock)return;
-  let c=get();
-  if(setup){
-   const [high,keep,min,tier]=fields.map(x=>x.valueAsNumber);
-   if(![high,keep,min,tier].every(Number.isInteger)||high<1||high>500||keep<0||keep>499||min<1||min>1440||tier<1||tier>17)return alert('触发量 1～500，保留量 0～499，间隔 1～1440，阶级 1～17');
-   const cap=500;
-   if(!dry)fields.forEach(x=>delete x.dataset.edited);
-   if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
-   if(!dry){
-    save({high,min,tier,keep,cap,onlyRegular:true,on:true,next:0,version:crypto.randomUUID()});
-    c=get();
-   }else c={...c,high,min,tier,keep,cap,onlyRegular:true};
-  }
-  if(!dry&&(!c.on||Date.now()<c.next))return;
-  version=c.version;
-  save({...(dry?{}:{next:Date.now()+c.min*60000}),msg:stamp('检查中…')});
+  if(!lock){if(setup)alert('正在处理另一项邮寄任务，请稍后再试');return}
+  if(!key||busy||loading){if(setup)alert('正在核对角色或处理邮件，请稍后再试');return}
+  busy=true;
   try{
+   const prior=get().version,requested=recipient.value;
    activeId=selfName=null;
-   const id=await identity();
-   guard();
-   if(c.pending)await reconcile(c.pending,id);
-   else await round(c,dry,id);
-  }
-  catch(e){
-   if(get().version===version){
-    const retry=get().pending?30000:c.min*60000;
-    save({...(dry?{}:{next:Date.now()+retry}),msg:stamp(e.message+(!dry?' · 将自动重试':''))});
+   const sender=await identity();
+   if(sender!==owner||prior!==get().version||(setup&&requested!==recipient.value))return;
+   let c=get();
+   if(setup){
+    const [high,keep,min,tier]=fields.map(x=>x.valueAsNumber);
+    if(![high,keep,min,tier].every(Number.isInteger)||high<1||high>500||keep<0||keep>499||min<1||min>1440||tier<1||tier>17)return alert('触发量 1～500，保留量 0～499，间隔 1～1440，阶级 1～17');
+    const name=requested.trim();
+    if(!dry&&!validRecipient(name,selfName))return alert('收件人必须是其他角色的完整名称');
+    if(!dry&&c.pending&&c.pending.recipient!==name)return alert('上一封尚未核对，请先恢复原收件人并启动核对');
+    const cap=500;
+    if(!dry)fields.forEach(x=>delete x.dataset.edited);
+    if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
+    if(!dry){
+     delete recipient.dataset.edited;
+     save({recipient:name,high,min,tier,keep,cap,onlyRegular:true,on:true,next:0,version:crypto.randomUUID()});
+     c=get();
+    }else c={...c,high,min,tier,keep,cap,onlyRegular:true};
    }
-  }
-  finally{frame?.remove();frame=doc=null}
+   if(!dry&&(!c.on||Date.now()<c.next))return;
+   if(!dry&&!validRecipient(c.recipient,selfName))return save({on:false,msg:'收件人为空或与发件角色相同，已停止'});
+   version=c.version;
+   save({...(dry?{}:{next:Date.now()+c.min*60000}),msg:stamp('检查中…')});
+   try{
+    const id=sender;
+    guard();
+    if(c.pending)await reconcile(c.pending,id);
+    else await round(c,dry,id);
+   }
+   catch(e){
+    if(get().version===version){
+     const retry=get().pending?30000:c.min*60000;
+     save({...(dry?{}:{next:Date.now()+retry}),msg:stamp(e.message+(!dry?' · 将自动重试':''))});
+    }
+   }
+   finally{frame?.remove();frame=doc=null}
+  }catch(e){if(setup)alert(e.message);else if(key)log(e.message)}
+  finally{busy=false}
  });
 }
 // Read-only inspector. Keep the two source records separate from local labels.
@@ -711,7 +742,38 @@ scan.onclick=async()=>{
 preview.onclick=()=>run(true,true);
 start.onclick=()=>run(false,true);
 stop.onclick=()=>save({on:false,version:crypto.randomUUID(),msg:stamp(get().pending?'已停，重启后自动核对':'已停止')});
-function tick(){const c=get();if(c.on&&Date.now()>=c.next)run()}
+async function loadRole(){
+ if(busy||loading)return;
+ loading=true;
+ try{
+  activeId=selfName=null;
+  const old=owner;
+  owner='';
+  const id=await identity();
+  owner=id;
+  if(old!==id){
+   key=legacyKey+'.sender.'+id;
+   for(const x of [...fields,recipient])delete x.dataset.edited;
+   report.textContent='';
+   stock.textContent='展开时自动统计';
+   render();
+   refreshStock();
+  }
+ }catch(e){
+  owner=key='';
+  delete recipient.dataset.edited;
+  ui.querySelector('#who').textContent='等待登录';
+  render();
+ }finally{loading=false}
+}
+async function tick(){
+ if(busy||loading)return;
+ if(!key||localStorage.character_id!==owner)await loadRole();
+ const c=get();if(key&&c.on&&Date.now()>=c.next)run();
+}
+window.addEventListener('storage',e=>{if(['character_id','token'].includes(e.key))loadRole()});
+panel.addEventListener('toggle',()=>{if(panel.open&&(!key||owner!==localStorage.character_id))loadRole()});
+loadRole();
 setInterval(tick,15000);
 setTimeout(tick,3000);
 })();
