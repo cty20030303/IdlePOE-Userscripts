@@ -1,0 +1,132 @@
+<!doctype html><meta charset="utf-8"><title>原生区域回归测试</title>
+<style>
+.main{display:flex;flex-direction:column}.bottom{display:flex}
+.ant-card{border:1px solid #ddd}.rare{color:rgb(200,140,70)}
+</style>
+<template id="battle-template">
+<div class="container">
+  <div class="container"><div class="battle-stage">
+    <div class="arena-panel"><div class="arena-header">实时战斗</div>
+      <div class="battle-arena"><canvas></canvas></div><div class="arena-footer">状态</div>
+    </div>
+    <div class="dps-panel">伤害</div>
+  </div></div>
+  <div class="auras-bar">光环</div>
+  <div class="log-toolbar"><button>暂停日志滚动</button></div>
+  <div class="log-canvas-wrapper"><canvas></canvas><div class="log-canvas-overlay"></div></div>
+</div>
+</template>
+<div id="report">等待</div>
+<div class="container"><div class="main">
+  <div class="character-card ant-card">概览</div>
+  <div class="ant-card"><div class="character-panels"><div role="tablist">人物</div><button id="stat">防御</button></div></div>
+  <div class="bottom"><div class="ant-card"><div role="tablist"><button role="tab" aria-controls="rc-tabs-6-panel-backpack">装备背包</button></div>
+  <div id="rc-tabs-6-panel-backpack"><input placeholder="原生搜索"><button class="rare">原生查询</button></div></div></div>
+</div></div>
+<script>
+const store=new Map();
+Object.defineProperty(window,'localStorage',{value:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}});
+const main=document.querySelector('.main'),item=document.querySelector('.rare'),field=document.querySelector('input'),original=item.parentNode;
+let clicks=0;
+main.addEventListener('click',e=>{if(e.target===item)clicks++});
+field.value='已输入';item.onmouseover=()=>item.title='详情';
+</script>
+<script src="IdlePOE-workspaces.user.js"></script>
+<script>
+(async()=>{
+try {
+ const ui=document.querySelector('#ipoe-native').shadowRoot;
+ const hit=t=>[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t).click();
+ const check=(v,msg)=>{if(!v)throw Error(msg)};
+ const change=i=>{const s=ui.querySelector('select');s.value=i;s.dispatchEvent(new Event('change'))};
+ const inventory=document.querySelector('.bottom'),stats=main.children[1];
+ const live=()=>{
+   check(item===document.querySelector('.rare')&&item.parentNode===original&&main.contains(item),'节点被替换');
+   check(field.value==='已输入'&&field.isConnected,'输入丢失');
+   check(getComputedStyle(item).color==='rgb(200, 140, 70)','着色丢失');
+   item.dispatchEvent(new MouseEvent('mouseover'));check(item.title==='详情','悬停事件');
+   const before=clicks;item.click();check(clicks===before+1,'委托事件');
+ };
+ hit('◫ 工作区');live();
+ if(innerWidth>=1100){
+   check(stats.getBoundingClientRect().right<=inventory.getBoundingClientRect().left,'并排');
+   hit('互换');check(stats.getBoundingClientRect().left>=inventory.getBoundingClientRect().right,'互换');
+ }
+ // The HTTP fixture serves /battle/ as an independent document.
+ if(location.port){
+   const originalConfirm=window.confirm;
+   window.confirm=()=>false;
+   hit('＋战斗');check(!ui.querySelector('iframe'),'取消不加载');
+   window.confirm=()=>true;
+   const interval=window.setInterval;
+   let poll;
+   window.setInterval=(fn,delay)=>{poll=fn;return interval(fn,delay)};
+   hit('＋战斗');
+   const child=ui.querySelector('iframe');
+   await new Promise(resolve=>child.addEventListener('load',resolve,{once:true}));
+   const other=child.contentDocument,stat=other.querySelector('.dps-panel');
+   const shown=selector=>{
+     const c=child.contentWindow.getComputedStyle(other.querySelector(selector));
+     return c.display!=='none'&&c.visibility!=='hidden';
+   };
+   check(shown('.dps-panel')&&!shown('.battle-arena')&&!shown('.log-toolbar'),'默认统计');
+   check(main.getBoundingClientRect().right<=child.getBoundingClientRect().left,'侧栏不遮挡主区');
+   stat.textContent='DPS 2';poll();live();
+   check(ui.querySelector('.side span').textContent==='统计有更新','统计更新');
+   hit('战斗侧栏 · 战斗日志');hit('战斗侧栏 · 战斗动画');
+   check(shown('.log-toolbar')&&shown('.battle-arena'),'组合原生战斗内容');
+   other.querySelector('button').click();
+   check(other.querySelector('button').textContent==='继续日志滚动','内嵌页原生事件');
+   change(1);check(!shown('.log-toolbar'),'独立工作区');
+   change(0);check(shown('.log-toolbar')&&child.contentDocument===other&&stat.isConnected&&ui.querySelectorAll('iframe').length===1,'单实例');
+   hit('关闭战斗');check(!child.isConnected&&!ui.querySelector('iframe'),'释放内嵌页');
+   window.setInterval=interval;window.confirm=originalConfirm;
+ }
+ hit('浮动物品与冒险');live();
+ check(getComputedStyle(inventory).position==='fixed','浮动');
+ hit('放大');hit('还原');hit('归位');live();
+ hit('锁定');check(ui.querySelector('[title="浮动物品与冒险"]').disabled,'锁定');hit('解锁');
+ change(1);check(getComputedStyle(stats).display==='none','收起');live();
+ change(0);live();hit('原版');live();
+ check(getComputedStyle(main).display==='flex','恢复布局');
+ const frame=window.requestAnimationFrame;
+ window.requestAnimationFrame=fn=>queueMicrotask(fn);
+ const settle=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();};
+ const home=main.parentNode;
+ const page=document.querySelector('#battle-template').content.firstElementChild;
+ home.replaceWith(page);await settle();
+ const arena=page.querySelector('.battle-arena'),dps=page.querySelector('.dps-panel');
+ const logs=page.querySelector('.log-canvas-wrapper'),toolbar=page.querySelector('.log-toolbar');
+ const canvas=arena.querySelector('canvas'),logCanvas=logs.querySelector('canvas');
+ const visible=n=>getComputedStyle(n).visibility!=='hidden'&&getComputedStyle(n).display!=='none';
+ let switches=0;
+ page.addEventListener('click',e=>{if(e.target===toolbar.firstElementChild)switches++});
+ hit('◫ 战斗工作区');
+ check(ui.querySelector('select').options.length===3,'战斗预设');
+ if(innerWidth>=900){
+   check(arena.getBoundingClientRect().right<=dps.getBoundingClientRect().left,'动画统计并排');
+   hit('互换');check(dps.getBoundingClientRect().right<=arena.getBoundingClientRect().left,'战斗互换');
+ }
+ hit('浮动战斗动画');check(getComputedStyle(arena).position==='fixed','动画浮动');hit('归位');
+ hit('显示或收起战斗动画');check(!visible(arena)&&visible(dps),'单独隐藏动画');
+ change(1);check(!visible(arena)&&visible(dps)&&!visible(logs)&&!visible(toolbar),'仅看统计');
+ hit('浮动伤害统计');
+ dps.textContent='更新后的统计';await settle();
+ check(getComputedStyle(dps).position==='fixed'&&dps===page.querySelector('.dps-panel'),'刷新后保留统计窗');
+ change(2);hit('浮动战斗日志');
+ check([toolbar,logs].every(e=>visible(e)&&getComputedStyle(e).position==='fixed'),'日志联动');
+ toolbar.firstElementChild.click();check(switches===1,'原生开关事件');
+ check(logCanvas===logs.firstElementChild&&canvas===arena.firstElementChild,'画布未替换');
+ page.replaceWith(home);await settle();live();
+ check(!!ui.querySelector('.open')&&!page.querySelector('[data-ipoe-native]'),'首页独立与清理');
+ home.replaceWith(page);await settle();
+ check(ui.querySelector('select').value==='2'&&getComputedStyle(logs).position==='fixed','返回战斗恢复');
+ hit('原版');check([arena,logs,toolbar,dps].every(visible),'返回原版');
+ window.requestAnimationFrame=frame;
+ document.querySelector('#report').textContent='通过 · 原位布局与事件';
+}catch(e){
+ document.querySelector('#report').textContent='失败 '+e.stack;
+ const error=new Image();error.src='/fixture-failed?message='+encodeURIComponent(e.message);
+}
+})();
+</script>
