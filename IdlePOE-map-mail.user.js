@@ -2,7 +2,7 @@
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
 // @description 按背包总量定时将指定阶级的常规地图邮寄给当前角色，只寄超出保留量的部分，默认 T16
-// @version 1.16
+// @version 1.17
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -40,20 +40,15 @@ SOFTWARE.
 const lockName='idlepoe.selfmail',key='idlepoe.selfmail.v16';
 let selfName,activeId;
 function get(){
- const defaults={high:101,keep:100,cap:500,min:5,tier:16,on:false,next:0};
+ const defaults={policy:2,high:450,keep:20,cap:500,min:5,tier:16,on:false,next:0};
  const saved=JSON.parse(localStorage.getItem(key)||'null');
  if(!saved)return defaults;
- if(saved.keep==null){
-  // Old trigger was strictly greater than high. Preserve that boundary.
-  saved.high=(saved.high??450)+1;
-  saved.keep=Math.min(100,saved.high-1);
-  saved.cap??=100;
-  delete saved.low;
- }
+ // Old keep applied to all maps, so it cannot be reused for the eligible pool.
+ if(saved.policy!==2)Object.assign(saved,{policy:2,high:450,keep:20,cap:500});
  return {...defaults,...saved};
 }
-function limitFor(total,c){
- return total<c.high?0:Math.min(c.cap,total-c.keep);
+function limitFor(total,available,c){
+ return total<c.high?0:Math.min(c.cap,Math.max(0,available-c.keep));
 }
 function save(changes){localStorage.setItem(key,JSON.stringify({...get(),...changes}));render()}
 const host=document.createElement('div');
@@ -82,10 +77,12 @@ summary:focus-visible{outline:2px solid #f6cb81;outline-offset:-3px}
 <circle cx="21" cy="20" r="7.5" fill="#162330"/>
 <path class="on" fill="var(--state)" d="M18 14.8L26 20l-8 5.2Z"/><rect class="off" x="17" y="16" width="8" height="8" rx="1" fill="var(--state)"/>
 </svg><span id="caption"></span></summary><span id="who">当前角色</span> · 仅寄常规地图<br>
-全背包保留 <input type=number min=0 max=499> 张，超出就寄<br>
+<div id="stock" style="background:#0e1a25;padding:6px 9px;border-radius:5px;line-height:1.65;white-space:pre-line">正在统计…</div>
+背包达到 <input type=number min=1 max=500> 张触发（含队列）<br>
+可邮寄地图保留 <input type=number min=0 max=499> 张<br>
 每 <input type=number> 分钟检查，只寄 T<input type=number><br>
 每轮一封，最多 500 张，只寄符合条件的地图<br>
-<div id="legacy" style="color:#f6cb81"></div>
+
 <button>后台试选</button> <button>保存并启动</button> <button>停止</button>
 <br><button id="scan">识别地图（只读）</button> <button id="inspect">原始数据</button><br>
 <div>按类型和阶级筛选，跳过绑定、特殊和待确认地图</div>
@@ -142,14 +139,13 @@ bar.addEventListener('click',e=>{
 });
 function render(){
  const c=get();
- ui.querySelector('#legacy').textContent=c.high===c.keep+1&&c.cap===500?'':'旧设置：达到 '+c.high+' 张触发，每封最多 '+c.cap+' 张。保存后切换到新规则。';
- const caption='地图自寄 1.16 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ const caption='地图自寄 1.17 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  bar.dataset.on=String(!!c.on);
  bar.title=caption+'（点击展开或收起，拖动移位）';
  bar.setAttribute('aria-label',caption);
  ui.querySelector('#caption').textContent=caption;
  ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
- fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.keep,c.min,c.tier][i]});
+ fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.high,c.keep,c.min,c.tier][i]});
 }
 fields.forEach(x=>x.oninput=()=>x.dataset.edited="1");
 render();
@@ -198,7 +194,9 @@ function guard(){check(get().version===version,'任务已取消')}
 async function queued(){
  const s=await read('atlas/session');
  check(Array.isArray(s.queue),'队列读取失败');
- return new Set([...s.queue,s.active?.map].filter(Boolean).map(x=>String(x.id)));
+ const maps=[...s.queue,s.active?.map].filter(Boolean);
+ check(maps.every(x=>x.id),'队列编号缺失，本轮不寄');
+ return new Set(maps.map(x=>String(x.id)));
 }
 async function wait(fn,msg){
  for(let i=0;i<90;i++){guard();const x=fn();if(x)return x;await sleep(130)}
@@ -381,10 +379,9 @@ function observe(w,p){
 }
 async function direct(c,id,ids){
  const {to,maps,extra}=schema;
- const q=await queued();
- check(ids.every(x=>!q.has(x))&&await identity()===id,'角色或队列变化');
- guard();
- ids=ids.slice(0,limitFor(await count(),c));
+ const latest=await snapshot(c);
+ const valid=new Set(latest.pool);
+ ids=ids.filter(x=>valid.has(x)).slice(0,latest.limit);
  if(!ids.length)return log('库存回落');
  check(await identity()===id,'角色变化');
  guard();
@@ -406,6 +403,7 @@ async function reconcile(p,id){
  guard();
  const now=Date.now();
  if(!left){
+  refreshStock();
   if(observed?.shape&&!p.error&&observed.id===p.id&&observed.due===p.due){
    if(validFormat(observed.shape))localStorage.setItem(schemaKey,JSON.stringify(observed.shape));
   }
@@ -419,22 +417,57 @@ async function reconcile(p,id){
  }
  save({...rejection(p,now),pending:null,next:Math.max(now+60000,p.due),last:stamp('上批仍有 '+left+' 张在背包'+(p.error?' · '+p.error:'')),msg:stamp('下轮重新选图')});
 }
-async function round(c,dry,id){
- const n=await count();
- const limit=limitFor(n,c);
- if(!limit)return log('背包 '+n+' 张，未达到 '+c.high+' 张，本轮不寄');
- guard();
- const records=new Map();
- await inventory(records);
- const excluded=await queued();
- guard();
+const stock=ui.querySelector('#stock');
+function summarize(records,excluded,c){
  const pool=rank(records,c.tier,excluded,c,Date.now());
- const info='背包 '+n+' 张，可选常规 T'+c.tier+' '+pool.length+' 张';
+ let occupied=0,special=0;
+ for(const [id,m] of records){
+  if(excluded.has(id)||m.inQueue===true||m.isQueued===true)occupied++;
+  else if(!allowed(m)||classify(m)[0]!=='常规')special++;
+ }
+ const total=records.size,limit=limitFor(total,pool.length,c);
+ return {records,excluded,pool,total,occupied,special,other:total-occupied-special-pool.length,limit};
+}
+let serial=0,refreshing=false;
+async function snapshot(c,verify=guard){
+ const seq=++serial,records=new Map();
+ await inventory(records,verify);
+ verify();
+ const excluded=await queued();
+ verify();
+ const data=summarize(records,excluded,c);
+ const {total,occupied,special,other,pool,limit}=data;
+ if(seq===serial)stock.textContent='背包 '+total+'/500　队列及在刷 '+occupied+
+  '\n特殊、绑定及受限 '+special+'　其他阶级或暂跳 '+other+
+  '\n可寄 T'+c.tier+' '+pool.length+' 张　预计寄出 '+limit+' 张'+
+  '\n'+new Date().toLocaleTimeString()+' 更新 · 按当前规则估算';
+ return data;
+}
+async function refreshStock(){
+ if(!panel.open||document.hidden||refreshing)return;
+ refreshing=true;
+ const character=localStorage.character_id;
+ try{await snapshot(get(),()=>check(character===localStorage.character_id,'角色已变化'))}
+ catch(e){stock.textContent='统计失败 · '+e.message}
+ finally{refreshing=false}
+}
+panel.addEventListener('toggle',refreshStock);
+document.addEventListener('visibilitychange',refreshStock);
+setInterval(refreshStock,30000);
+async function round(c,dry,id){
+ if(!dry&&!panel.open){
+  const n=await count();
+  if(n<c.high)return log('背包 '+n+' 张，未达到 '+c.high+' 张，本轮不寄');
+ }
+ const {records,excluded,pool,limit,total:n}=await snapshot(c);
+ const info='背包 '+n+' 张，可寄 T'+c.tier+' '+pool.length+' 张';
+ if(n<c.high)return log(info+'，未达到 '+c.high+' 张，本轮不寄');
+ if(!limit)return log(info+'，未超过保留量 '+c.keep+' 张，本轮不寄');
  schema=readFormat();
- if(!pool.length)return log(info+'，无符合条件的地图');
+
  if(dry&&schema&&pool.length>0)return log(info+'，批量试选 '+Math.min(limit,pool.length)+' 张，未发信');
  if(!dry&&schema&&pool.length>0)return direct(c,id,pool.slice(0,limit));
- if(!records.size)return log('背包暂无地图');
+
  log(info+'，核对可寄列表…');
  frame=document.createElement('iframe');
  frame.style.cssText='position:fixed;left:-3000px;top:0;width:1300px;height:900px;opacity:0;pointer-events:none';
@@ -474,14 +507,14 @@ async function round(c,dry,id){
    candidates.set(key,m);
   }
   pages.push(first);
-  if(candidates.size>=limit&&!c.failed?.length)break;
+  if(candidates.size>=limit+c.keep&&!c.failed?.length)break;
   const next=nextButton();
   if(!next||next.disabled)break;
   next.click();await wait(()=>ready()&&rows()[0].dataset.rowKey!==first,'读取邮寄列表翻页失败');
  }
  const detail='背包 '+records.size+'，已查 '+seen.size+'，可选 T'+tier+' '+candidates.size+'，队列 '+stats.queue+'，不可勾选 '+stats.disabled+'，受限 '+stats.blocked+'，其他 '+stats.other+'，编号未匹配 '+stats.unknown;
  if(candidates.size===0)return log(detail+'，无符合条件的地图');
- const target=new Set(rank(candidates,tier,excluded,c,Date.now()).slice(0,limit));
+ const target=new Set(rank(candidates,tier,excluded,c,Date.now()).slice(0,Math.min(limit,limitFor(n,candidates.size,c))));
  if(target.size===0)return log(detail+'，无符合条件的地图');
  if(dry)return log(detail+'，试选 '+target.size+' 张，未发信');
  log(detail+'，正在添加附件');
@@ -533,9 +566,9 @@ async function round(c,dry,id){
 
  
 
- const current=await queued();
- check([...batch].every(x=>!current.has(x)),'队列发生变化');
- const before=await count();
+ const latest=await snapshot(c);
+ const valid=new Set(latest.pool);
+ check([...batch].every(x=>valid.has(x)),'队列或可寄地图变化，未发信');
  check(await identity()===id,'角色变化');
  guard();
  const attachments=all('.atlas-map-ref',title().closest('form')||doc);
@@ -544,7 +577,7 @@ async function round(c,dry,id){
  check(send,'发送按钮不可用');
 
 
- if(batch.size>limitFor(before,c))return log('库存回落，未发信');
+ if(batch.size>latest.limit)return log('库存回落，未发信');
  guard();
  check(get().on&&!get().pending,'已停止');
  const ids=[...batch];
@@ -578,9 +611,9 @@ async function run(dry=false,setup=false){
   if(!lock)return;
   let c=get();
   if(setup){
-   const [keep,min,tier]=fields.map(x=>x.valueAsNumber);
-   if(![keep,min,tier].every(Number.isInteger)||keep<0||keep>499||min<1||min>1440||tier<1||tier>17)return alert('保留量 0～499，间隔 1～1440，阶级 1～17');
-   const high=keep+1,cap=500;
+   const [high,keep,min,tier]=fields.map(x=>x.valueAsNumber);
+   if(![high,keep,min,tier].every(Number.isInteger)||high<1||high>500||keep<0||keep>499||min<1||min>1440||tier<1||tier>17)return alert('触发量 1～500，保留量 0～499，间隔 1～1440，阶级 1～17');
+   const cap=500;
    if(!dry)fields.forEach(x=>delete x.dataset.edited);
    if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
    if(!dry){
@@ -670,8 +703,8 @@ scan.onclick=async()=>{
  try{
   const character=localStorage.character_id,records=new Map();
   const verify=()=>check(localStorage.character_id===character,'角色变化，请重新识别');
-  await inventory(records,verify);verify();
-  report.textContent=typeReport(records);
+  const data=await snapshot(get(),verify);
+  report.textContent=typeReport(data.records);
  }catch(e){report.textContent='识别失败 · '+e.message}
  finally{scan.disabled=false}
 };
