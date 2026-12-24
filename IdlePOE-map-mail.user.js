@@ -2,7 +2,7 @@
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
 // @description 按背包总量定时将指定阶级的常规地图邮寄给当前角色，只寄超出保留量的部分，默认 T16
-// @version 1.15
+// @version 1.16
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -60,8 +60,28 @@ const host=document.createElement('div');
 host.style.cssText='position:fixed;right:12px;top:22%;z-index:2147483646';
 document.body.append(host);
 const ui=host.attachShadow({mode:'open'});
-ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1px solid #be9957;border-radius:7px;font:14px/2 sans-serif}summary{color:#f6cb81;cursor:pointer}input,button{background:#273c50;color:white;border:1px solid #789;padding:5px;border-radius:4px}input{width:48px}button{cursor:pointer}output{display:block;max-width:260px;line-height:1.6}</style>
-<details><summary></summary><span id="who">当前角色</span> · 仅寄常规地图<br>
+ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1px solid #be9957;border-radius:7px;font:14px/2 sans-serif}summary{color:#f6cb81;cursor:pointer}input,button{background:#273c50;color:white;border:1px solid #789;padding:5px;border-radius:4px}input{width:48px}button{cursor:pointer}output{display:block;max-width:260px;line-height:1.6}
+details{box-sizing:border-box;max-width:calc(100vw - 8px);max-height:calc(100vh - 8px);overflow:auto;box-shadow:0 3px 12px #0006}
+details[open]{width:342px;padding-top:0}
+summary{display:flex;align-items:center;gap:8px;cursor:grab;touch-action:none;user-select:none;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:active{cursor:grabbing}
+summary svg{display:block;flex:none;pointer-events:none}
+summary[data-on="true"]{--state:#56e5a0}
+summary[data-on="false"]{--state:#ff827b}
+summary[data-on="true"] .off,summary[data-on="false"] .on{display:none}
+details:not([open]){border-radius:50%;padding:0;overflow:hidden;border-color:#8794a3}
+details:not([open]) summary{width:36px;height:36px;justify-content:center}
+details:not([open]) #caption{display:none}
+details[open] summary{position:sticky;top:0;background:#162330;padding:5px 0;border-bottom:1px solid #456;margin-bottom:5px}
+details[open] summary::after{content:"−";font-size:21px;margin-left:auto;line-height:1}
+summary:focus-visible{outline:2px solid #f6cb81;outline-offset:-3px}
+</style>
+<details><summary><svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">
+<g fill="none" stroke="#f6d59a" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="5" width="23" height="17" rx="3"/><path d="M3 7l10.5 8L24 7"/></g>
+<circle cx="21" cy="20" r="7.5" fill="#162330"/>
+<path class="on" fill="var(--state)" d="M18 14.8L26 20l-8 5.2Z"/><rect class="off" x="17" y="16" width="8" height="8" rx="1" fill="var(--state)"/>
+</svg><span id="caption"></span></summary><span id="who">当前角色</span> · 仅寄常规地图<br>
 全背包保留 <input type=number min=0 max=499> 张，超出就寄<br>
 每 <input type=number> 分钟检查，只寄 T<input type=number><br>
 每轮一封，最多 500 张，只寄符合条件的地图<br>
@@ -73,10 +93,61 @@ ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1p
 <output></output></details>`;
 const fields=[...ui.querySelectorAll('input[type=number]')], [preview,start,stop]=ui.querySelectorAll('button');
 const scan=ui.querySelector('#scan'),report=ui.querySelector('#report');
+const panel=ui.querySelector('details'),bar=ui.querySelector('summary');
+const positionKey='idlepoe.selfmail.position';
+let anchor=null,drag=null,suppressClick=false;
+try{
+ const pos=JSON.parse(localStorage.getItem(positionKey));
+ if(Number.isFinite(pos?.x)&&Number.isFinite(pos?.y))anchor=pos;
+}catch{}
+function positionPanel(){
+ if(!anchor)return;
+ const rect=host.getBoundingClientRect();
+ const x=Math.max(4,Math.min(anchor.x,innerWidth-rect.width-4));
+ const y=Math.max(4,Math.min(anchor.y,innerHeight-rect.height-4));
+ Object.assign(host.style,{right:'auto',left:x+'px',top:y+'px'});
+}
+if(!anchor)anchor={x:innerWidth-host.offsetWidth-12,y:innerHeight*.22};
+positionPanel();
+new ResizeObserver(positionPanel).observe(panel);
+window.addEventListener('resize',positionPanel);
+panel.addEventListener('toggle',positionPanel);
+bar.addEventListener('pointerdown',e=>{
+ if(!e.isPrimary||e.button!==0||drag)return;
+ const r=host.getBoundingClientRect();
+ suppressClick=false;
+ drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:r.left,top:r.top};
+ bar.setPointerCapture(e.pointerId);
+});
+bar.addEventListener('pointermove',e=>{
+ if(drag?.id!==e.pointerId)return;
+ const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+ if(!suppressClick&&Math.hypot(dx,dy)<5)return;
+ suppressClick=true;
+ anchor={x:drag.left+dx,y:drag.top+dy};
+ positionPanel();
+});
+function finishDrag(e){
+ if(drag?.id!==e.pointerId)return;
+ drag=null;
+ if(!suppressClick)return;
+ const r=host.getBoundingClientRect();
+ anchor={x:r.left,y:r.top};
+ try{localStorage.setItem(positionKey,JSON.stringify(anchor))}catch{}
+}
+for(const event of ['pointerup','pointercancel','lostpointercapture'])bar.addEventListener(event,finishDrag);
+bar.addEventListener('click',e=>{
+ if(suppressClick&&e.detail){e.preventDefault();e.stopPropagation()}
+ suppressClick=false;
+});
 function render(){
  const c=get();
  ui.querySelector('#legacy').textContent=c.high===c.keep+1&&c.cap===500?'':'旧设置：达到 '+c.high+' 张触发，每封最多 '+c.cap+' 张。保存后切换到新规则。';
- ui.querySelector('summary').textContent='地图自寄 1.15 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ const caption='地图自寄 1.16 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ bar.dataset.on=String(!!c.on);
+ bar.title=caption+'（点击展开或收起，拖动移位）';
+ bar.setAttribute('aria-label',caption);
+ ui.querySelector('#caption').textContent=caption;
  ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
  fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.keep,c.min,c.tier][i]});
 }
