@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
-// @description 按背包总量定时将同名常规地图邮寄给当前角色，只寄超出保留量的部分，默认 T16
-// @version 1.14
+// @description 按背包总量定时将指定阶级的常规地图邮寄给当前角色，只寄超出保留量的部分，默认 T16
+// @version 1.15
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -61,24 +61,22 @@ host.style.cssText='position:fixed;right:12px;top:22%;z-index:2147483646';
 document.body.append(host);
 const ui=host.attachShadow({mode:'open'});
 ui.innerHTML=`<style>details{background:#162330;color:#fff;padding:9px;border:1px solid #be9957;border-radius:7px;font:14px/2 sans-serif}summary{color:#f6cb81;cursor:pointer}input,button{background:#273c50;color:white;border:1px solid #789;padding:5px;border-radius:4px}input{width:48px}button{cursor:pointer}output{display:block;max-width:260px;line-height:1.6}</style>
-<details><summary></summary><span id="who">当前角色</span> · 仅同名常规底图<br>
+<details><summary></summary><span id="who">当前角色</span> · 仅寄常规地图<br>
 全背包保留 <input type=number min=0 max=499> 张，超出就寄<br>
 每 <input type=number> 分钟检查，只寄 T<input type=number><br>
 每轮一封，最多 500 张，只寄符合条件的地图<br>
 <div id="legacy" style="color:#f6cb81"></div>
 <button>后台试选</button> <button>保存并启动</button> <button>停止</button>
 <br><button id="scan">识别地图（只读）</button> <button id="inspect">原始数据</button><br>
-<label><input style="width:auto" type="checkbox" id="ordinary">只寄确认常规图，跳过特殊和待确认</label>
-<div style="font-size:12px">勾选后点「保存并启动」生效</div>
+<div>按类型和阶级筛选，跳过绑定、特殊和待确认地图</div>
 <pre id="report" style="max-height:32vh;overflow:auto;white-space:pre-wrap;margin:0;font:13px/1.6 sans-serif"></pre>
 <output></output></details>`;
 const fields=[...ui.querySelectorAll('input[type=number]')], [preview,start,stop]=ui.querySelectorAll('button');
-const scan=ui.querySelector('#scan'),report=ui.querySelector('#report'),regularBox=ui.querySelector('#ordinary');
-regularBox.checked=!!get().onlyRegular;
+const scan=ui.querySelector('#scan'),report=ui.querySelector('#report');
 function render(){
  const c=get();
  ui.querySelector('#legacy').textContent=c.high===c.keep+1&&c.cap===500?'':'旧设置：达到 '+c.high+' 张触发，每封最多 '+c.cap+' 张。保存后切换到新规则。';
- ui.querySelector('summary').textContent='地图自寄 1.14 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ ui.querySelector('summary').textContent='地图自寄 1.15 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  ui.querySelector('output').textContent=(c.msg||'试选不会发信')+(c.last?' · '+c.last:'')+(c.on?' · 下次 '+new Date(c.next).toLocaleTimeString():'');
  fields.forEach((x,i)=>{if(!x.dataset.edited&&ui.activeElement!==x)x.value=[c.keep,c.min,c.tier][i]});
 }
@@ -198,12 +196,10 @@ const kinds={
  "memory_incarnation": "回忆化形",
  "atlas_anomaly": "异界异象"
 };
-const details=new WeakMap();
+
 function classify(m){
  const tags=new Set(),layers=[m,m.data,m.raw,m.raw?.data].filter(Boolean);
- const detail=details.get(m);
- if(detail)layers.push(detail,...[detail.data].filter(Boolean));
- let regular=false,fixedKnown=false,unknown=false;
+ let regular=false,unknown=false;
  for(const x of layers){
   const k=x.mapKind??x.map_kind;
   if(k==='regular')regular=true;
@@ -215,51 +211,12 @@ function classify(m){
   if(['altered_distant_memory','augmented_distant_memory','twisted_distant_memory','rewritten_distant_memory','cortex'].includes(base))tags.add('虚空忆境地图');
   if(x.uniqueMapId||x.unique_map_id||x.isUnique===true||Number(x.rarity)===4)tags.add('暗金地图');
   const fx=x.fixedMagics??x.fixed_magics;
-  if(Array.isArray(fx)&&fx.length)unknown=true;
-  if(fx&&typeof fx==='object'&&!Array.isArray(fx)){
-   fixedKnown=true;
-   for(const [id,label] of [['19665','回忆影响'],['19658','裂界守卫'],['19659','征服者']])
-    if(Object.hasOwn(fx,id))tags.add(label);
+  if(fx!=null&&(typeof fx!=='object'||(Array.isArray(fx)&&fx.length)))unknown=true;
+  for(const [id,label] of [['19665','回忆影响'],['19658','裂界守卫'],['19659','征服者']]){
+   if([fx,x.magics,x.corruptedMagics,x.corrupted_magics].some(obj=>obj&&Object.hasOwn(obj,id)))tags.add(label);
   }
  }
- // Only a full, matching detail can supply omitted defaults.
- if(detail){
-  const base=detail.baseMap??detail.data?.baseMap;
-  const tier=Number(detail.mapTier??detail.tier??base?.tier??detail.data?.mapTier??detail.data?.tier);
-  const rarity=Number(detail.rarity??detail.data?.rarity);
-  const sameBase=tier>0&&tier<=17&&String(base?.name||'').replace(/\s/g,'')===tier+'阶地图';
-  if(sameBase&&[1,2,3].includes(rarity)&&allowed(detail)){
-   regular=true;
-   const fx=detail.fixedMagics??detail.fixed_magics??detail.data?.fixedMagics??detail.data?.fixed_magics;
-   if(fx==null||(Array.isArray(fx)&&!fx.length))fixedKnown=true;
-  }else unknown=true;
- }
- return tags.size?[...tags]:[regular&&fixedKnown&&!unknown?'常规':'待确认'];
-}
-const ordinary=m=>classify(m)[0]==='常规';
-async function resolveMaps(records,verify,progress,tier,excluded=new Set(),limit=Infinity){
- let found=0,attempts=0,unresolved=0;
- for(const [id,m] of records){
-  const t=Number(m.mapTier??m.tier??m.baseMap?.tier??m.data?.mapTier??m.data?.tier??m.data?.baseMap?.tier);
-  if(excluded.has(id)||(tier&&t&&t!==tier)||classify(m)[0]!=='待确认')continue;
-  verify();
-  if(attempts%10===0)progress('正在核对地图详情 · 已查 '+attempts+' 张，确认常规 '+found+' 张');
-  const d=await read('atlas/map/'+encodeURIComponent(id));
-  verify();
-  const detail=d.map??d.atlasMap??d;
-  check(String(detail.id)===id,'地图详情编号不一致');
-  const dt=Number(detail.mapTier??detail.tier??detail.baseMap?.tier??detail.data?.mapTier??detail.data?.tier??detail.data?.baseMap?.tier);
-  if(!t||t===dt)details.set(m,detail);
-  attempts++;
-  if(ordinary(m)){
-   if(!tier||dt===tier)found++;
-   unresolved=0;
-  }else if(classify(m)[0]==='待确认'){
-   if(++unresolved>=5)break;
-  }else unresolved=0;
-  if(found>=limit)break;
-  await sleep(120);
- }
+ return tags.size?[...tags]:[regular&&!unknown?'常规':'待确认'];
 }
 function typeReport(records){
  const counts=new Map(),rows=[];
@@ -273,23 +230,19 @@ function typeReport(records){
  return ['全背包 '+records.size+' 张 · 多标签分别统计',...[...counts].map(([k,v])=>k+' '+v+' 张'),...rows].join('\n');
 }
 function eligible(m,t){
- const tier=[m.mapTier,m.tier,m.baseMap?.tier,m.data?.mapTier,m.data?.tier,m.data?.baseMap?.tier].map(Number).find(n=>Number.isInteger(n)&&n>0);
- if(tier&&tier!==t)return false;
- return [m.baseMap?.name,m.data?.baseMap?.name,m.baseName,m.name,m.displayName,m.data?.name,m.data?.displayName]
-  .some(n=>String(n||'').replace(/\s/g,'')===t+'阶地图')&&allowed(m);
+ const tier=Number(m.tier??m.mapTier??m.data?.tier??m.data?.mapTier??m.baseMap?.tier);
+ const rarity=Number(m.rarity??m.data?.rarity);
+ return tier===t&&[1,2,3].includes(rarity)&&classify(m)[0]==='常规'&&allowed(m);
 }
 function allowed(m){
  return [m,m.data,m.baseMap,m.data?.baseMap].filter(Boolean).every(x=>
- !['bound','isBound','characterBound','isCharacterBound','accountBound','soulbound','isSoulbound','boundToCharacter','isUnique','inQueue','isQueued'].some(k=>[true,1,'1','true'].includes(x[k]))&&
+ !String(x.id||'').startsWith('bound_invitation:')&&
+ !['isBoundInvitation','is_bound_invitation','bound','isBound','characterBound','isCharacterBound','accountBound','soulbound','isSoulbound','boundToCharacter','isUnique','inQueue','isQueued'].some(k=>[true,1,'1','true'].includes(x[k]))&&
  !['boundCharacterId','boundToCharacterId'].some(k=>x[k]&&!/^(0+|false)$/i.test(String(x[k])))&&
  !['canMail','mailable','canSend'].some(k=>[false,0,'0','false'].includes(x[k])));
 }
-function rowMatches(row,t){
- const name=txt(one('.name-text',row))||txt(row).replace(/^T\d{1,2}(?=\D)/,'');
- return txt(one('.tier-badge',row))==='T'+t&&(name===t+'阶地图'||txt(row)==='T'+t+t+'阶地图');
-}
 function rank(records,t,excluded,c,now){
- const pool=[...records].filter(([id,m])=>!excluded.has(id)&&(!c.onlyRegular||ordinary(m))&&eligible(m,t)&&!(c.block?.[id]>now)).map(([id])=>id);
+ const pool=[...records].filter(([id,m])=>!excluded.has(id)&&eligible(m,t)&&!(c.block?.[id]>now)).map(([id])=>id);
  if(c.failed?.length){
   const old=new Set(c.failed);
   for(let i=pool.length-1;i>0;i--){
@@ -404,11 +357,10 @@ async function round(c,dry,id){
  await inventory(records);
  const excluded=await queued();
  guard();
- const missing=limit-rank(records,c.tier,excluded,c,Date.now()).length;
- if(c.onlyRegular&&missing>0)await resolveMaps(records,guard,log,c.tier,excluded,missing);
  const pool=rank(records,c.tier,excluded,c,Date.now());
- const info='背包 '+n+' 张，按名称识别 T'+c.tier+' '+pool.length+' 张';
+ const info='背包 '+n+' 张，可选常规 T'+c.tier+' '+pool.length+' 张';
  schema=readFormat();
+ if(!pool.length)return log(info+'，无符合条件的地图');
  if(dry&&schema&&pool.length>0)return log(info+'，批量试选 '+Math.min(limit,pool.length)+' 张，未发信');
  if(!dry&&schema&&pool.length>0)return direct(c,id,pool.slice(0,limit));
  if(!records.size)return log('背包暂无地图');
@@ -431,7 +383,7 @@ async function round(c,dry,id){
  const rows=()=>all('tr[data-row-key]',modal);
  const ready=()=>!one('.ant-spin-spinning',modal)&&rows().length;
 
- // Use the game's rendered name for map records with no usable base name.
+ // Apply the same inventory rules to the attachment picker.
  const candidates=new Map(),seen=new Set(),stats={other:0,queue:0,disabled:0,blocked:0,unknown:0};
  const pages=[];
  const nextButton=()=>one('.ant-pagination-next:not(.ant-pagination-disabled) button',modal);
@@ -446,9 +398,9 @@ async function round(c,dry,id){
    if(!m){stats.unknown++;continue}
    if(excluded.has(key)){stats.queue++;continue}
    if(!box||box.disabled||box.checked){stats.disabled++;continue}
-   if(!rowMatches(row,tier)&&!(eligible(m,tier)&&txt(one('.tier-badge',row))==='T'+tier)){stats.other++;continue}
-   if((c.onlyRegular&&!ordinary(m))||!allowed(m)||c.block?.[key]>Date.now()){stats.blocked++;continue}
-   candidates.set(key,{...m,tier,name:tier+'阶地图'});
+   if(txt(one('.tier-badge',row))!=='T'+tier){stats.other++;continue}
+   if(!eligible(m,tier)||c.block?.[key]>Date.now()){stats.blocked++;continue}
+   candidates.set(key,m);
   }
   pages.push(first);
   if(candidates.size>=limit&&!c.failed?.length)break;
@@ -561,9 +513,9 @@ async function run(dry=false,setup=false){
    if(!dry)fields.forEach(x=>delete x.dataset.edited);
    if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
    if(!dry){
-    save({high,min,tier,keep,cap,onlyRegular:regularBox.checked,on:true,next:0,version:crypto.randomUUID()});
+    save({high,min,tier,keep,cap,onlyRegular:true,on:true,next:0,version:crypto.randomUUID()});
     c=get();
-   }else c={...c,high,min,tier,keep,cap,onlyRegular:regularBox.checked};
+   }else c={...c,high,min,tier,keep,cap,onlyRegular:true};
   }
   if(!dry&&(!c.on||Date.now()<c.next))return;
   version=c.version;
@@ -648,7 +600,6 @@ scan.onclick=async()=>{
   const character=localStorage.character_id,records=new Map();
   const verify=()=>check(localStorage.character_id===character,'角色变化，请重新识别');
   await inventory(records,verify);verify();
-  await resolveMaps(records,verify,msg=>report.textContent=msg);
   report.textContent=typeReport(records);
  }catch(e){report.textContent='识别失败 · '+e.message}
  finally{scan.disabled=false}
