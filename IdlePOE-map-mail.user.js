@@ -2,7 +2,7 @@
 // @name IdlePOE 地图自寄
 // @namespace idlepoe.wil
 // @description 按背包总量定时将指定阶级的常规地图邮寄给指定角色，只寄超出保留量的部分，默认 T16
-// @version 1.18
+// @version 1.19
 // @match https://poe.faith.wang/*
 // @grant none
 // @noframes
@@ -155,7 +155,7 @@ function render(){
  recipient.disabled=start.disabled=preview.disabled=stop.disabled=!key;
  if(!recipient.dataset.edited)recipient.value=c.recipient||'';
  ui.querySelector('#route').textContent=recipient.dataset.edited?'收件人修改后需保存并启动':c.recipient?(c.on?'正在寄往 ':'已保存目标 ')+c.recipient:'';
- const caption='地图邮寄 1.18 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
+ const caption='地图邮寄 1.19 · '+(!c.on?'已停':c.pending?'自动核对中':'运行中');
  bar.dataset.on=String(!!c.on);
  bar.title=caption+'（点击展开或收起，拖动移位）';
  bar.setAttribute('aria-label',caption);
@@ -206,8 +206,12 @@ const selected=()=>receiver()?.closest('.ant-select')?.querySelector('.ant-selec
 const clean=()=>['货币','材料','装备','技能石','封魔之玉'].every(k=>doc.body.innerText.includes('未添加'+k));
 const empty=()=>title()&&!title().value&&content()&&!content().value&&receiver()&&!receiver().value&&!selected()&&clean()&&doc.body.innerText.includes('未添加地图')&&!one('.ant-modal');
 
-let version;
-function guard(){check(owner&&(!localStorage.character_id||owner===localStorage.character_id)&&get().version===version,'任务已取消')}
+let version,deadline=0;
+function notice(message){ui.querySelector('output').textContent=message}
+function timeCheck(){
+ if(deadline&&Date.now()>=deadline)throw Error('本轮超时，已退出 · '+(get().msg||'').slice(0,55));
+}
+function guard(){timeCheck();check(owner&&(!localStorage.character_id||owner===localStorage.character_id)&&get().version===version,'任务已取消')}
 async function queued(){
  const s=await read('atlas/session');
  check(Array.isArray(s.queue),'队列读取失败');
@@ -216,7 +220,8 @@ async function queued(){
  return new Set(maps.map(x=>String(x.id)));
 }
 async function wait(fn,msg){
- for(let i=0;i<90;i++){guard();const x=fn();if(x)return x;await sleep(130)}
+ const until=Date.now()+12000;
+ for(let i=0;i<90&&Date.now()<until;i++){guard();const x=fn();if(x)return x;await sleep(130)}
  throw Error(msg);
 }
 function fill(el,value){
@@ -356,7 +361,7 @@ function validFormat(s){
 function readFormat(){
  try{const s=JSON.parse(localStorage.getItem(schemaKey));return validFormat(s)?s:null}catch{return null}
 }
-let schema,observed;
+let schema;
 function waitSelection(modal,n){
  const matches=()=>modal.textContent.replace(/\s/g,'').includes('已选'+n+'张');
  guard();
@@ -382,8 +387,12 @@ function learn(raw,p){
   const subject='地图 T'+p.tier+' ×'+p.ids.length;
   if(!to||!maps||obj.title!==subject||obj.content!==subject)return;
   const extra=fields.filter(k=>![to,maps,'title','content'].includes(k));
-  if(extra.some(k=>!/^\w+$/.test(k)||!Array.isArray(obj[k])||obj[k].length))return;
+  if(extra.some(k=>!/^\w+$/.test(k)||!(obj[k]==null||obj[k]===''||obj[k]===false||obj[k]===0||(Array.isArray(obj[k])&&!obj[k].length))))return;
+  // Only replay known empty attachment lists. Omit optional scalar defaults.
+  for(let i=extra.length-1;i>=0;i--)if(!Array.isArray(obj[extra[i]]))extra.splice(i,1);
   p.shape={to,maps,extra};
+  const pending=get().pending;
+  if(pending?.id===p.id&&pending.due===p.due&&pending.recipient===p.recipient)save({pending:{...pending,shape:p.shape}});
  }catch{}
 }
 function observe(w,p){
@@ -422,9 +431,7 @@ async function reconcile(p,id){
  const now=Date.now();
  if(!left){
   refreshStock();
-  if(observed?.shape&&!p.error&&observed.id===p.id&&observed.due===p.due){
-   if(validFormat(observed.shape))localStorage.setItem(schemaKey,JSON.stringify(observed.shape));
-  }
+  if(!p.error&&validFormat(p.shape))localStorage.setItem(schemaKey,JSON.stringify(p.shape));
   save({pending:null,failed:[],last:stamp('寄往 '+p.recipient+' · T'+p.tier+' ×'+p.ids.length+' 已移出背包'),msg:stamp('核对完成'),next:Math.max(now,p.due)});
   return;
  }
@@ -484,7 +491,10 @@ async function round(c,dry,id){
  schema=readFormat();
 
  if(dry&&schema&&pool.length>0)return log(info+'，批量试选 '+Math.min(limit,pool.length)+' 张，未发信');
- if(!dry&&schema&&pool.length>0)return direct(c,id,pool.slice(0,limit));
+ if(!dry&&schema&&pool.length>0){
+  log(info+'，批量提交前复核');
+  return direct(c,id,pool.slice(0,limit));
+ }
 
  log(info+'，核对可寄列表…');
  frame=document.createElement('iframe');
@@ -525,6 +535,7 @@ async function round(c,dry,id){
    candidates.set(key,m);
   }
   pages.push(first);
+  if(page%5===0)log('核对附件第 '+page+' 页，已查 '+seen.size+' 张');
   if(candidates.size>=limit+c.keep&&!c.failed?.length)break;
   const next=nextButton();
   if(!next||next.disabled)break;
@@ -542,10 +553,30 @@ async function round(c,dry,id){
   first.click();
   await wait(()=>ready()&&one('.ant-pagination-item-1.ant-pagination-item-active',modal),'地图列表变化，重新核对');
  }
+ const selectUntil=Date.now()+45000;
  for(let i=0;i<pages.length;i++){
   await wait(ready,'无法读取附件列表');
   const first=rows()[0].dataset.rowKey;
-  for(const row of rows()){
+  const pageRows=rows();
+  const header=one('thead input[type=checkbox]',modal);
+  const canSelectPage=!get().singleSelect&&header&&!header.disabled&&!header.checked&&pageRows.length>1&&pageRows.every(row=>{
+   const box=one('input[type=checkbox]',row),k=row.dataset.rowKey;
+   return box&&!box.checked&&!box.disabled&&target.has(k)&&!batch.has(k)&&txt(one('.tier-badge',row))==='T'+tier;
+  });
+  if(canSelectPage){
+   guard();
+   const ids=pageRows.map(row=>row.dataset.rowKey);
+   try{
+   header.click();
+   await waitSelection(modal,batch.size+ids.length);
+   check(rows().length===ids.length&&rows().every((r,j)=>r.dataset.rowKey===ids[j]&&one('input[type=checkbox]',r)?.checked),'全选结果变化，取消本轮');
+   ids.forEach(k=>batch.add(k));
+   }catch(e){
+    if(get().version===version)save({singleSelect:true});
+    throw e;
+   }
+  }else for(const row of pageRows){
+   if(batch.size&&Date.now()>=selectUntil)break;
    const box=one('input[type=checkbox]',row),key=row.dataset.rowKey;
    if(!target.has(key)||!box||box.disabled||box.checked||batch.has(key)||txt(one('.tier-badge',row))!=='T'+tier)continue;
    guard();
@@ -553,7 +584,9 @@ async function round(c,dry,id){
    await waitSelection(modal,batch.size);
    if(batch.size%20===0){guard();log('已添加 '+batch.size+'/'+target.size+' 张');await sleep(0)}
   }
-  if(batch.size===target.size)break;
+  guard();
+  log('第 '+(i+1)+' 页，已添加 '+batch.size+'/'+target.size+' 张');
+  if(batch.size===target.size||(batch.size&&Date.now()>=selectUntil))break;
   const next=nextButton();
   if(!next||next.disabled)break;
   next.click();await wait(()=>ready()&&rows()[0].dataset.rowKey!==first,'附件翻页失败');
@@ -561,6 +594,7 @@ async function round(c,dry,id){
  if(batch.size===0)return log(detail+'，实际选中 '+batch.size+'，库存变化，下轮重查');
  button('确定',modal).click();
  await wait(()=>!one('.ant-modal'),'附件未确认');
+ log('已选 '+batch.size+' 张，核对收件人');
  const field=receiver();
  field.closest('.ant-select-selector').dispatchEvent(new doc.defaultView.MouseEvent('mousedown',{bubbles:true}));
  fill(field,c.recipient);
@@ -584,6 +618,7 @@ async function round(c,dry,id){
 
  
 
+ log('发信前复核 '+batch.size+' 张附件');
  const latest=await snapshot(c);
  const valid=new Set(latest.pool);
  check([...batch].every(x=>valid.has(x)),'队列或可寄地图变化，未发信');
@@ -606,7 +641,7 @@ async function round(c,dry,id){
  const now=Date.now();
  const p={id,ids,recipient:c.recipient,tier,due:now+c.min*60000};
  save({pending:p,next:now+30000,msg:stamp('已准备提交，自动核对中')});
- observed=p;observe(frame.contentWindow,p);
+ observe(frame.contentWindow,p);
  send.click();
  let confirmed=false;
  for(let i=0;i<32;i++){
@@ -624,26 +659,30 @@ async function round(c,dry,id){
  await reconcile(p,id);
 }
 async function run(dry=false,setup=false){
+ if(!setup&&(!key||busy||loading||!get().on||Date.now()<get().next))return;
  if(!navigator.locks)return log('当前浏览器不支持多页互斥');
  await navigator.locks.request(lockName,{ifAvailable:true},async lock=>{
-  if(!lock){if(setup)alert('正在处理另一项邮寄任务，请稍后再试');return}
-  if(!key||busy||loading){if(setup)alert('正在核对角色或处理邮件，请稍后再试');return}
+  if(!lock){if(setup)notice('邮寄任务执行中，未重复启动 · '+(get().msg||'等待进度'));return}
+  if(!key||busy||loading){if(setup)notice('正在核对角色或处理邮件，请稍后再试');return}
+  if(!setup&&(!get().on||Date.now()<get().next))return;
   busy=true;
+  deadline=Date.now()+120000;
   try{
    const prior=get().version,requested=recipient.value;
    activeId=selfName=null;
    const sender=await identity();
+   timeCheck();
    if(sender!==owner||prior!==get().version||(setup&&requested!==recipient.value))return;
    let c=get();
    if(setup){
     const [high,keep,min,tier]=fields.map(x=>x.valueAsNumber);
-    if(![high,keep,min,tier].every(Number.isInteger)||high<1||high>500||keep<0||keep>499||min<1||min>1440||tier<1||tier>17)return alert('触发量 1～500，保留量 0～499，间隔 1～1440，阶级 1～17');
+    if(![high,keep,min,tier].every(Number.isInteger)||high<1||high>500||keep<0||keep>499||min<1||min>1440||tier<1||tier>17)return notice('触发量 1～500，保留量 0～499，间隔 1～1440，阶级 1～17');
     const name=requested.trim();
-    if(!dry&&!validRecipient(name,selfName))return alert('收件人必须是其他角色的完整名称');
-    if(!dry&&c.pending&&c.pending.recipient!==name)return alert('上一封尚未核对，请先恢复原收件人并启动核对');
+    if(!dry&&!validRecipient(name,selfName))return notice('收件人必须是其他角色的完整名称');
+    if(!dry&&c.pending&&c.pending.recipient!==name)return notice('上一封尚未核对，请先恢复原收件人并启动核对');
     const cap=500;
     if(!dry)fields.forEach(x=>delete x.dataset.edited);
-    if(dry&&c.pending)return alert('上批还在核对，请启动或等待自动核对完成');
+    if(dry&&c.pending)return notice('上批还在核对，请启动或等待自动核对完成');
     if(!dry){
      delete recipient.dataset.edited;
      save({recipient:name,high,min,tier,keep,cap,onlyRegular:true,on:true,next:0,version:crypto.randomUUID()});
@@ -662,13 +701,13 @@ async function run(dry=false,setup=false){
    }
    catch(e){
     if(get().version===version){
-     const retry=get().pending?30000:c.min*60000;
+     const retry=(get().pending||Date.now()>=deadline)?30000:c.min*60000;
      save({...(dry?{}:{next:Date.now()+retry}),msg:stamp(e.message+(!dry?' · 将自动重试':''))});
     }
    }
    finally{frame?.remove();frame=doc=null}
-  }catch(e){if(setup)alert(e.message);else if(key)log(e.message)}
-  finally{busy=false}
+  }catch(e){if(setup)notice(e.message);else if(key)log(e.message)}
+  finally{deadline=0;busy=false}
  });
 }
 // Read-only inspector. Keep the two source records separate from local labels.
@@ -768,12 +807,13 @@ async function loadRole(){
 }
 async function tick(){
  if(busy||loading)return;
- if(!key||localStorage.character_id!==owner)await loadRole();
+ if(!key||(localStorage.character_id&&localStorage.character_id!==owner))await loadRole();
  const c=get();if(key&&c.on&&Date.now()>=c.next)run();
 }
 window.addEventListener('storage',e=>{if(['character_id','token'].includes(e.key))loadRole()});
 panel.addEventListener('toggle',()=>{if(panel.open&&(!key||owner!==localStorage.character_id))loadRole()});
 loadRole();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
 setInterval(tick,15000);
 setTimeout(tick,3000);
 })();
