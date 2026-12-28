@@ -1,0 +1,33 @@
+name: Workspace checks
+on:
+  push:
+    paths: ['workspace/**', '.github/workflows/workspaces.yml']
+  pull_request:
+    paths: ['workspace/**', '.github/workflows/workspaces.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - working-directory: workspace
+        run: |
+          node --check IdlePOE-workspaces.user.js
+          node --test test.cjs
+          python3 -m http.server 8764 --bind 127.0.0.1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8764/smoke.html >/dev/null
+          for size in 1440,900 360,640; do
+            google-chrome --headless --disable-gpu --window-size="$size" --timeout=6000 --dump-dom http://127.0.0.1:8764/smoke.html > /tmp/workspace.html
+            grep -F '<div id="report">' /tmp/workspace.html | head -c 500
+            grep -F '<div id="report">通过' /tmp/workspace.html
+          done
+          npm install --prefix "$RUNNER_TEMP/vue-check" --ignore-scripts --no-audit --no-fund vue@3.5.13 vue-router@4.5.0
+          cp "$RUNNER_TEMP/vue-check/node_modules/vue/dist/vue.global.prod.js" assets/
+          cp "$RUNNER_TEMP/vue-check/node_modules/vue-router/dist/vue-router.global.prod.js" assets/
+          google-chrome --headless --disable-gpu --window-size=1440,900 --virtual-time-budget=5000 --dump-dom http://127.0.0.1:8764/native.html > /tmp/native.html
+          grep -F '<div id="report">' /tmp/native.html | head -c 500
+          grep -F '<div id="report">通过' /tmp/native.html

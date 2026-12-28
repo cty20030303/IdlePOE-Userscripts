@@ -1,0 +1,277 @@
+<!doctype html><meta charset="utf-8"><title>原生区域回归测试</title>
+<style>
+.atlas-backpack{display:grid}.atlas-backpack>.atlas-main{width:100%}.device-panels>[role=tabpanel]{height:300px}.main{display:flex;flex-direction:column}.bottom{display:flex}
+.ant-card{border:1px solid #ddd}.rare{color:rgb(200,140,70)}
+</style>
+<template id="realm-fixture">
+<div role="tabpanel" id="rc-tabs-9-panel-realm">
+ <div class="atlas-backpack">
+  <nav class="atlas-endgame-bar">
+   <div class="endgame-bar-group"><button>祭坛与贤主</button><button>回忆丝缕</button><button>首领碎片</button><button>塑造与异象</button><button>圣物厅</button></div>
+   <div class="endgame-bar-extra">异界天赋</div>
+  </nav>
+  <aside class="atlas-side">
+   <section class="side-card active-map-card">当前地图</section>
+   <section class="side-card device-card">
+    <div class="device-tabs">队列 装置</div><div class="device-summary-strip">配置摘要</div>
+    <div class="device-panels">
+     <div id="atlas-device-panel-queue" role="tabpanel">队列内容</div>
+     <div id="atlas-device-panel-config" role="tabpanel" hidden>配置内容</div>
+    </div>
+   </section>
+  </aside>
+  <div class="atlas-main"><div class="toolbox"><input></div><div class="maps-grid">地图项</div><div class="pagination">下一页</div></div>
+ </div>
+</div>
+</template>
+<template id="battle-template">
+<div class="container">
+  <div class="container"><div class="battle-stage">
+    <div class="arena-panel"><div class="arena-header">实时战斗</div>
+      <div class="battle-arena"><canvas></canvas></div><div class="arena-footer">状态</div>
+    </div>
+    <div class="dps-panel">伤害</div>
+  </div></div>
+  <div class="auras-bar">光环</div>
+  <div class="log-toolbar"><button>暂停日志滚动</button></div>
+  <div class="log-canvas-wrapper"><canvas></canvas><div class="log-canvas-overlay"></div></div>
+</div>
+</template>
+<div id="report">等待</div>
+<div class="container"><div class="main">
+  <div class="character-card ant-card">概览</div>
+  <div class="ant-card"><div class="character-panels"><div role="tablist">人物</div><button id="stat">防御</button></div></div>
+  <div class="bottom"><div class="ant-card"><div role="tablist"><button role="tab" aria-controls="rc-tabs-6-panel-backpack">装备背包</button></div>
+  <div id="rc-tabs-6-panel-backpack"><input placeholder="原生搜索"><button class="rare">原生查询</button></div></div></div>
+</div></div>
+<script>
+const store=new Map();
+Object.defineProperty(window,'localStorage',{value:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}});
+const main=document.querySelector('.main'),item=document.querySelector('.rare'),field=document.querySelector('input'),original=item.parentNode;
+let clicks=0;
+main.addEventListener('click',e=>{if(e.target===item)clicks++});
+field.value='已输入';item.onmouseover=()=>item.title='详情';
+</script>
+<script src="IdlePOE-workspaces.user.js"></script>
+<script>
+(async()=>{
+try {
+ const ui=document.querySelector('#ipoe-native').shadowRoot;
+ const reveal=el=>{
+   const menu=el.closest('.menu'),group=el.closest('details');
+   if(menu?.hidden)
+     [...ui.querySelectorAll('.bar button')].find(b=>b.textContent===menu.dataset.menu).click();
+   if(group&&!group.open)group.querySelector('summary').click();
+   if(menu?.hidden||group&&!group.open)throw Error('菜单未展开');
+   return el;
+ };
+ const find=t=>{
+   const b=[...ui.querySelectorAll('button')].find(b=>b.title===t||b.textContent===t);
+   if(!b)throw Error('缺少 '+t);
+   return b;
+ };
+ const hit=t=>reveal(find(t)).click();
+ const check=(v,msg)=>{if(!v)throw Error(msg)};
+ const change=i=>{const s=reveal(ui.querySelector('select'));s.value=i;s.dispatchEvent(new Event('change'))};
+ const inventory=document.querySelector('.bottom'),stats=main.children[1];
+ const live=()=>{
+   check(item===document.querySelector('.rare')&&item.parentNode===original&&main.contains(item),'节点被替换');
+   check(field.value==='已输入'&&field.isConnected,'输入丢失');
+   check(getComputedStyle(item).color==='rgb(200, 140, 70)','着色丢失');
+   item.dispatchEvent(new MouseEvent('mouseover'));check(item.title==='详情','悬停事件');
+   const before=clicks;item.click();check(clicks===before+1,'委托事件');
+ };
+ hit('◫ 工作区');live();
+ const opened=()=>ui.querySelector('.menu:not([hidden])');
+ const withinScreen=el=>{
+   const r=el.getBoundingClientRect();
+   check(r.left>=0&&r.top>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&
+     el.scrollWidth<=el.clientWidth+1,'菜单超出屏幕 '+el.dataset.menu);
+ };
+ withinScreen(ui.querySelector('.bar'));
+ check(ui.querySelectorAll('.bar button').length===4&&(!ui.querySelector('.bar').offsetWidth||getComputedStyle(ui.querySelector('.bar')).flexDirection==='row'),'底部管理按钮');
+ const rail=[...ui.querySelectorAll('.rail button')];
+ check(rail.map(b=>b.textContent).join('/')==='首页/物品与冒险/异界/战斗','左侧分类');
+ for(const b of rail){
+   b.click();check(opened().querySelector('details[open] summary').textContent===b.textContent,'左侧直达'+b.textContent);
+   withinScreen(opened());b.click();check(!opened(),'收起分类');
+ }
+ for(const label of ['组件','工作区','窗口','设置']){
+   hit(label);
+   check(opened()?.dataset.menu===label&&ui.querySelectorAll('.menu:not([hidden])').length===1,'展开'+label);
+   withinScreen(opened());
+ }
+ document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ check(!opened(),'Esc 关闭菜单');
+ hit('组件');field.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true}));
+ check(!opened(),'点击外部关闭菜单');live();
+ hit('工作区');
+ for(const label of ['新建','复制','改名','锁定','重置','删除'])check(opened().contains(find(label)),label+'入口');
+ let confirmations=0;
+ const originalConfirm=window.confirm;
+ window.confirm=()=>{confirmations++;return false};
+ hit('重置');hit('删除');window.confirm=originalConfirm;
+ check(confirmations===2&&ui.querySelector('select').options.length===2,'取消重置与删除');
+ if(innerWidth>=1100){
+   check(stats.getBoundingClientRect().right<=inventory.getBoundingClientRect().left,'并排');
+   hit('互换');check(stats.getBoundingClientRect().left>=inventory.getBoundingClientRect().right,'互换');
+ }
+ check(!ui.querySelector('[title="浮动物品与冒险"],[title="定位物品与冒险"]'),'首页不再重复父窗');
+ hit('浮动装备与属性');live();
+ hit('固定装备与属性');hit('折叠装备与属性');
+ check(ui.querySelector('#head1')&&!ui.querySelector('#grip1')&&getComputedStyle(stats).display==='none','只保留标题');
+ hit('展开装备与属性');hit('关闭装备与属性');
+ check(!ui.querySelector('#head1')&&getComputedStyle(stats).display==='none','允许主动关闭固定窗口');
+ hit('显示或收起装备与属性');
+ check(getComputedStyle(stats).position==='fixed','浮动');
+ hit('放大');hit('还原');hit('归位');live();
+ hit('锁定');check(ui.querySelector('[title="浮动装备与属性"]').disabled,'锁定');hit('解锁');
+ change(1);check(getComputedStyle(stats).display==='none','收起');live();
+ change(0);live();hit('原版');live();
+ check(getComputedStyle(main).display==='flex','恢复布局');
+ const frame=window.requestAnimationFrame;
+ window.requestAnimationFrame=fn=>queueMicrotask(fn);
+ const settle=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();};
+ const realm=document.querySelector('#realm-fixture').content.firstElementChild;
+ const tabs=inventory.querySelector('[role=tablist]');
+ tabs.insertAdjacentHTML('beforeend','<button role="tab" aria-controls="rc-tabs-9-panel-realm">异界地图</button><button role="tab" aria-controls="rc-tabs-9-panel-other">其他</button>');
+ let visits=0;
+ tabs.children[1].onclick=()=>{visits++;queueMicrotask(()=>inventory.append(realm));};
+ const blank=document.createElement('div');blank.id='rc-tabs-9-panel-other';inventory.append(blank);
+ let loads=0;
+ tabs.children[2].onclick=()=>{loads++;queueMicrotask(()=>blank.append(document.createElement('input')));};
+ await settle();
+ hit('◫ 工作区');hit('全部收起');check(getComputedStyle(inventory).display==='none'&&getComputedStyle(stats).display==='none','一键收起');
+ hit('打开并拆分异界');await settle();await settle();
+ check(visits===1&&ui.querySelector('.atlasBar')&&getComputedStyle(inventory).display!=='none','从隐藏的首页直接加载异界');
+ hit('合回异界');change(1);
+ hit('浮动子页其他');
+ check(loads===1&&!ui.querySelector('#head10')&&getComputedStyle(blank).position!=='fixed','空壳不能浮动');
+ await settle();await settle();
+ check(getComputedStyle(document.getElementById('rc-tabs-9-panel-other')).position==='fixed','按需加载子页并浮动');
+ blank.replaceChildren();await settle();
+ check(!ui.querySelector('#head10')&&getComputedStyle(blank).position!=='fixed','卸载内容后移除空窗');
+ hit('打开子页其他');await settle();await settle();
+ check(loads===2&&ui.querySelector('#head10'),'原生内容恢复后重建浮窗');
+ hit('固定其他');blank.replaceChildren();await settle();
+ check(ui.querySelector('#head10')&&ui.querySelector('#wait10'),'Pin保留标题与加载入口');
+ hit('打开子页异界地图');hit('关闭异界地图');await settle();await settle();
+ check(loads===3&&!ui.querySelector('#head9'),'关闭另一页后自动恢复固定页且只加载一次');
+ check(ui.querySelector('#head10')&&!ui.querySelector('#wait10')&&blank.querySelector('input'),'恢复真实内容');
+ hit('关闭其他');check(!ui.querySelector('#head10'),'子页手动关闭');
+ const bag=field.parentElement;
+ const bagContent=[...bag.childNodes];bag.replaceChildren();await settle();
+ tabs.children[0].onclick=()=>queueMicrotask(()=>bag.append(...bagContent));
+ hit('浮动子页装备背包');
+ check(!ui.querySelector('#head8'),'背包未加载时不显示黑框');
+ await settle();await settle();live();
+ check(ui.querySelector('#head8')&&bag.contains(field),'单独打开原生装备背包');
+ bag.setAttribute('aria-hidden','true');bag.hidden=true;await settle();
+ check(getComputedStyle(bag).position==='fixed'&&getComputedStyle(bag).display!=='none','切换后背包浮动');
+ live();
+ hit('打开子页异界地图');
+ check(visits===1&&getComputedStyle(bag).position==='fixed','从菜单再打开一个子页不切走旧页');
+ check(getComputedStyle(realm).position==='fixed'&&ui.querySelector('#head8')&&ui.querySelector('#head9'),'独立子页');
+ hit('归位子页异界地图');hit('拆分异界');
+ check(getComputedStyle(bag).position==='fixed'&&find('浮动子页异界地图').disabled,'背包与异界五区共存');
+ hit('锁定');check(find('归位子页装备背包').disabled,'子页布局锁');hit('解锁');
+ change(0);check(!ui.querySelector('#head8'),'子页布局隔离');
+ change(1);check(ui.querySelector('#head8'),'子页布局恢复');
+ hit('子页全部归位');check(bag.hidden&&bag.getAttribute('aria-hidden')==='true'&&!ui.querySelector('#head8'),'保留游戏标签状态');
+ bag.hidden=false;bag.removeAttribute('aria-hidden');live();
+ const pick=s=>realm.querySelector(s),qs=pick('#atlas-device-panel-queue'),cfg=pick('#atlas-device-panel-config');
+ const specials=pick('.endgame-bar-group'),maps=pick('.atlas-main'),activeMap=pick('.active-map-card');
+ const displayed=e=>getComputedStyle(e).display!=='none';
+ const search=pick('input');search.value='红图';
+ hit('显示或收起物品与冒险');check(!displayed(inventory)&&!displayed(stats)&&!displayed(main.children[0]),'首页空画布');
+ hit('显示或收起物品与冒险');
+ const locate=reveal(find('定位地图筛选与列表'));
+ check(opened().dataset.menu==='组件'&&locate.closest('details').querySelector('summary').textContent==='异界','组件分组');
+ withinScreen(opened());
+ locate.click();await settle();
+ check(!opened()&&displayed(maps)&&maps.getAnimations().length>0,'定位并高亮地图');
+ check(search.value==='红图'&&search===pick('input'),'定位保留筛选');
+ hit('浮动当前地图');hit('固定当前地图');
+ activeMap.remove();await settle();
+ check(ui.querySelector('#wait5')&&ui.querySelector('#head5'),'固定当前地图等待新卡片');
+ check(ui.querySelector('.atlasBar small')?.textContent.includes('当前地图'),'未生成当前地图时提示');
+ pick('.atlas-side').prepend(activeMap);await settle();
+ check(ui.querySelector('#head5')&&!ui.querySelector('#wait5'),'地图恢复');hit('归位当前地图');
+ let originals=0;realm.addEventListener('click',e=>{if(e.target.tagName==='BUTTON')originals++});
+ check(cfg.hidden&&displayed(cfg)&&displayed(qs),'双面板同时呈现');
+ for(const b of specials.children)b.click();
+ check(originals===5,'特殊按钮事件');
+ hit('显示或收起特殊入口');check(!displayed(specials)&&displayed(pick('.endgame-bar-extra')),'保留天赋入口');
+ hit('显示或收起特殊入口');
+ for(const [name,el] of [['特殊入口',specials],['地图筛选与列表',maps],['当前地图',activeMap],['刷图队列',qs],['装置配置',cfg]]){
+   hit('浮动'+name);
+   check(getComputedStyle(el).position==='fixed','浮动'+name);
+   if(innerWidth>=1100){
+     const title=[...ui.querySelectorAll('.title')].find(t=>t.textContent.includes(name));
+     const rect=el.getBoundingClientRect(),header=title.getBoundingClientRect();
+     check(Math.abs(rect.x-header.x)<1&&Math.abs(rect.y-header.bottom)<1&&Math.abs(rect.width-header.width)<1,'窗口对齐'+name);
+   }
+   hit('归位'+name);
+ }
+ hit('浮动装置配置');hit('浮动刷图队列');
+ hit('定位 · 装置配置');await settle();
+ check(cfg.getAnimations().length>0&&getComputedStyle(cfg).position==='fixed','窗口菜单定位浮窗');
+ check(displayed(pick('.device-summary-strip'))&&displayed(pick('.device-card')),'浮动后保留配置摘要');
+ hit('归位刷图队列');hit('显示或收起刷图队列');
+ check(!displayed(qs)&&displayed(cfg),'独立显隐');
+ hit('显示或收起刷图队列');qs.hidden=true;cfg.hidden=false;await settle();
+ check(displayed(qs)&&displayed(cfg),'原生标签切换');
+ const newQ=document.createElement('div');newQ.id=qs.id;newQ.hidden=true;newQ.setAttribute('role','tabpanel');
+ qs.replaceWith(newQ);await settle();
+ check(displayed(newQ)&&getComputedStyle(cfg).position==='fixed','刷新队列');
+ change(0);check(!displayed(newQ),'不同布局');
+ change(1);check(displayed(newQ)&&getComputedStyle(cfg).position==='fixed','恢复异界布局');
+ realm.setAttribute('aria-hidden','true');await settle();
+ check(ui.querySelector('.atlasBar')&&ui.querySelector('.title')&&getComputedStyle(cfg).position==='fixed','离开异界保留拆分浮窗');
+ realm.setAttribute('aria-hidden','false');await settle();
+ check(!!ui.querySelector('.atlasBar'),'重新进入异界');
+ hit('全部归位');
+ for(const name of ['特殊入口','地图筛选与列表','当前地图','装置配置'])hit('显示或收起'+name);
+ hit('显示或收起刷图队列');check(!displayed(newQ),'异界可全隐藏');
+ hit('全部归位');hit('合回异界');
+ check(!displayed(newQ)&&displayed(cfg)&&search.value==='红图'&&maps.contains(search),'恢复原生隐藏及输入');
+ hit('原版');realm.remove();await settle();live();
+ const home=main.parentNode;
+ const page=document.querySelector('#battle-template').content.firstElementChild;
+ home.replaceWith(page);await settle();
+ const arena=page.querySelector('.battle-arena'),dps=page.querySelector('.dps-panel');
+ const logs=page.querySelector('.log-canvas-wrapper'),toolbar=page.querySelector('.log-toolbar');
+ const canvas=arena.querySelector('canvas'),logCanvas=logs.querySelector('canvas');
+ const visible=n=>getComputedStyle(n).visibility!=='hidden'&&getComputedStyle(n).display!=='none';
+ let switches=0;
+ page.addEventListener('click',e=>{if(e.target===toolbar.firstElementChild)switches++});
+ hit('◫ 战斗工作区');
+ check(ui.querySelector('select').options.length===3,'战斗预设');
+ if(innerWidth>=900){
+   check(arena.getBoundingClientRect().right<=dps.getBoundingClientRect().left,'动画统计并排');
+   hit('互换');check(dps.getBoundingClientRect().right<=arena.getBoundingClientRect().left,'战斗互换');
+ }
+ hit('浮动战斗动画');check(getComputedStyle(arena).position==='fixed','动画浮动');hit('归位');
+ hit('显示或收起战斗动画');check(!visible(arena)&&visible(dps),'单独隐藏动画');
+ change(1);check(!visible(arena)&&visible(dps)&&!visible(logs)&&!visible(toolbar),'仅看统计');
+ hit('显示或收起伤害统计');check(!visible(dps),'战斗可全隐藏');hit('显示或收起伤害统计');
+ hit('浮动伤害统计');
+ dps.textContent='更新后的统计';await settle();
+ check(getComputedStyle(dps).position==='fixed'&&dps===page.querySelector('.dps-panel'),'刷新后保留统计窗');
+ change(2);hit('浮动战斗日志');
+ check([toolbar,logs].every(e=>visible(e)&&getComputedStyle(e).position==='fixed'),'日志联动');
+ toolbar.firstElementChild.click();check(switches===1,'原生开关事件');
+ check(logCanvas===logs.firstElementChild&&canvas===arena.firstElementChild,'画布未替换');
+ page.replaceWith(home);await settle();live();
+ check(!!ui.querySelector('.open')&&!page.querySelector('[data-ipoe-native]'),'首页独立与清理');
+ home.replaceWith(page);await settle();
+ check(ui.querySelector('select').value==='2'&&getComputedStyle(logs).position==='fixed','返回战斗恢复');
+ hit('原版');check([arena,logs,toolbar,dps].every(visible),'返回原版');
+ window.requestAnimationFrame=frame;
+ document.querySelector('#report').textContent='通过 · 原位布局与事件';
+}catch(e){
+ document.querySelector('#report').textContent='失败 '+e.stack;
+ const error=new Image();error.src='/fixture-failed?message='+encodeURIComponent(e.message);
+}
+})();
+</script>
