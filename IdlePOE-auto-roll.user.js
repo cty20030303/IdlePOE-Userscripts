@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 自动洗图与续图
 // @namespace    idlepoe.wil
-// @version      1.1.0
+// @version      1.1.1
 // @description  常规地图按需加工、腐化复检、自动补位、废图预览和跨角色自动邮寄
 // @match        https://poe.faith.wang/*
 // @license      MIT
@@ -50,6 +50,20 @@ const dict=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const num=x=>typeof x==='number'&&Number.isFinite(x)?x:
  typeof x==='string'&&/^-?\d+(\.\d+)?$/.test(x)?Number(x):NaN;
 const tier=m=>num(m.mapTier??m.tier??m.baseMap?.tier??m.data?.tier);
+// Map lists and craft responses can omit false flags. Never infer a positive
+// corruption state from missing fields, or allow ambiguous flags to trigger disposal.
+function normalizeMap(row){
+ const m={...row.data,...row};
+ const layers=[row,row.data,row.raw,row.raw?.data].filter(Boolean);
+ const flags=layers.flatMap(x=>[x.corrupted,x.isCorrupted,x.vaaled,x.isVaaled]).filter(v=>v!=null);
+ const yes=v=>[true,1,'1','true'].includes(v);
+ const no=v=>[false,0,'0','false'].includes(v);
+ const positive=flags.some(yes);
+ const implicit=layers.some(x=>yes(x.twiceCorrupted)||Object.keys(x.corruptedMagics??x.corrupted_magics??{}).length);
+ const ambiguous=flags.some(v=>!yes(v)&&!no(v))||(positive&&flags.some(no))||(!positive&&implicit);
+ m.corrupted=ambiguous?null:positive;
+ return m;
+}
 function regular(m,c){
  if(typeof m?.id!=='string'||!m.id||tier(m)!==c.tier||![1,2,3].includes(num(m.rarity)))return false;
  if((m.mapKind??m.map_kind??m.data?.mapKind)!=='regular')return false;
@@ -59,6 +73,7 @@ function regular(m,c){
      x.queued||x.isQueued||x.locked||x.isLocked||x.enchantments?.length||
      /guardian|conqueror|memory|cortex|vaal_temple|nightmare|blighted/.test(base||''))return false;
   for(const v of [x.magics,x.fixedMagics,x.fixed_magics,x.corruptedMagics,x.corrupted_magics]){
+   if(Array.isArray(v)&&!v.length)continue;
    if(v!=null&&(!dict(v)||[19665,19658,19659].some(k=>Object.hasOwn(v,k))))return false;
   }
  }
@@ -98,19 +113,25 @@ async function run(c,preview,api,log,held={},persist=()=>{},progress={}){
   for(let p=1;p<=50;p++){
    const d=await api('atlas/backpack?page='+p+'&pageSize=100&excludeQueued=true');
    check(Array.isArray(d.maps)&&Number.isInteger(num(d.total))&&num(d.total)>=0,'无法识别地图背包');
-   for(const m of d.maps)if(m?.id)maps.set(m.id,m);
+   for(const m of d.maps)if(m?.id)maps.set(m.id,normalizeMap(m));
    if(!d.maps.length||maps.size>=+d.total||d.hasMore===false)break;
   }
   return maps;
  };
- const start=await session(),fill=start.n<start.goal&&(progress.filling||start.n<c.low);
+ const start=await session(),fill=start.n<start.goal&&(progress.once||progress.filling||start.n<c.low);
  progress.filling=!!(fill&&c.queue);
  let left=fill?start.goal-start.n:0,added=0,rolled=0,removed=0,bad=0,unknown=0,good=0,spent=0;
- const summary=()=> '队列 '+start.n+' → 目标 '+start.goal+'｜达标 '+good+' · 不达标 '+bad+' · 待核对 '+unknown+
+ const why=!c.queue?'入队关闭':start.n>=start.goal?'已达目标':fill?(progress.once?'手动补位':'定时补位'):'定时等待低于 '+c.low+' 张';
+ let end=start.n;
+ const summary=()=> '队列 '+start.n+(added?' → '+end:'')+' / 目标 '+start.goal+' · '+why+'｜达标 '+good+' · 不达标 '+bad+' · 待核对 '+unknown+
   (preview?'（只读）':'｜加工 '+rolled+' · 通货 '+spent+' · 入队 '+added+' · 丢弃 '+removed);
- if(!preview&&!fill&&!c.clean&&(!c.wash||c.queue))return '队列 '+start.n+'，未低于补位线';
+ if(!preview&&!fill&&!c.clean&&(!c.wash||c.queue))return summary();
  const pendingMail=new Set([...(mailState(id).pending?.ids||[]),...(oldMail(id).pending?.ids||[])]);
- const rows=[...(await bag()).values()].filter(m=>regular(m,c)&&!start.ids.has(m.id)&&!pendingMail.has(m.id));
+ const pool=[...(await bag()).values()].filter(m=>tier(m)===c.tier&&!start.ids.has(m.id)&&!pendingMail.has(m.id));
+ const rows=pool.filter(m=>regular(m,c));
+ const freshCount=rows.filter(m=>!m.corrupted).length;
+ const unclear=pool.filter(m=>m.corrupted===null).length;
+ log('未腐化 '+freshCount+' 张 · 排除特殊、受限或异常 '+(pool.length-rows.length)+' 张（腐化状态冲突 '+unclear+' 张）');
  log('T'+c.tier+' 常规 '+rows.length+' 张，已腐化 '+rows.filter(m=>m.corrupted).length+' 张');
  const rejects=new Map();
  async function judge(m){
@@ -134,7 +155,11 @@ async function run(c,preview,api,log,held={},persist=()=>{},progress={}){
   added++;left--;log(m.id.slice(-6)+' 入队成功');
  }
  for(const m of rows)if(m.corrupted)await judge(m);
- if(preview)return summary();
+ if(preview){
+  const slots=c.queue?Math.min(c.batch,Math.max(0,start.goal-start.n)):0;
+  const plan=c.wash?Math.min(freshCount,c.queue?Math.max(0,slots-good):c.batch):0;
+  return summary()+' · 未腐化 '+freshCount+' 张 · 手动预计先入队 '+Math.min(slots,good)+' 张，最多加工 '+plan+' 张';
+ }
  const orbs=c.orbs?c.orbs.split(','):[];
  for(let m of rows){
   if((!left&&c.queue)||rolled>=c.batch||added>=c.batch)break;
@@ -153,7 +178,7 @@ async function run(c,preview,api,log,held={},persist=()=>{},progress={}){
     api('atlas/craft',{mapId:m.id,modifyType:type}));
    const next=d?.map??d?.atlasMap;
    check(!d?.preview&&next?.id===m.id,'未确认加工结果，已停止');
-   spent++;m=next;
+   spent++;m=normalizeMap(next);
    check(typeof m.corrupted==='boolean'&&m.corrupted===(type===14),'腐化状态异常，已停止');
   };
   if(+m.rarity<3)await apply(+m.rarity===1?6:11);
@@ -182,7 +207,9 @@ async function run(c,preview,api,log,held={},persist=()=>{},progress={}){
    removed++;log(id.slice(-6)+' 已丢弃 · '+r.reasons.join('，'));
   }
  }
- if(progress.filling)progress.filling=left>0&&(await session()).n<start.goal;
+ if(added||progress.filling)end=(await session()).n;
+ if(progress.filling)progress.filling=left>0&&end<start.goal;
+ if(!rolled&&c.wash&&fill)log(added>=c.batch||!left?'已有成品满足本轮入队需求，未消耗通货':freshCount?'没有可继续加工的地图，请检查洗炼上限':'没有可加工的未腐化常规图');
  return summary();
 }
 const host=document.createElement('div');
@@ -190,7 +217,7 @@ host.style.cssText='position:fixed;right:14px;top:32%;z-index:2147483600';
 document.body.append(host);
 const ui=host.attachShadow({mode:'open'}),$=sel=>ui.querySelector(sel);
 const fields=[
- ['tier','常规地图 T',1,17],['minutes','间隔 / 分钟',1,1440],['low','队列低于',1,400],['target','补至',1,400],
+ ['tier','常规地图 T',1,17],['minutes','间隔 / 分钟',1,1440],['low','定时低于',1,400],['target','补至',1,400],
  ['batch','每轮各项上限',1,100],['tries','单图混沌上限',0,50],
  ['qty','物品数量 %',0,999],['pack','怪物群大小 %',0,999],['rare','物品稀有度 %',0,999]];
 const flags={wash:'自动洗图',vaal:'仅收腐化图 · 达标后瓦尔',queue:'自动入队',clean:'丢弃未达标的已腐化图（含背包旧图）',audio:'低音量音频保活'};
@@ -208,7 +235,7 @@ footer{display:flex;gap:5px;margin-top:8px}footer button{flex:1}button:disabled{
 </style><section class="mini"><header><span>◇ 洗图</span><button id="fold">＋</button></header>
 <main><div class="grid"><button id="tabRoll" class="active">洗图与续图</button><button id="tabMail">自动邮寄</button></div>
 <div id="rollView"><fieldset><div class="grid">${fields.map(([k,n,min,max])=>'<label>'+n+'<input required type="number" id="'+k+'" min="'+min+'" max="'+max+'"></label>').join('')}</div>
-<small>数值为最低要求，0 不限。腐化前后共用。关闭入队后，洗图独立按批次运行。队列满时仍可清理。达到洗炼上限后本次定时任务不再重洗该图，重新启动时重置。</small>
+<small>执行一次直接补至目标，受每轮上限限制。仅定时任务检查启动线。腐化前后共用。关闭入队后，洗图独立按批次运行。队列满时仍可清理。达到洗炼上限后本次定时任务不再重洗该图，重新启动时重置。</small>
 <details><summary>规避危险词缀</summary>${risks.map(([n,k])=>'<label><input type="checkbox" id="b'+k+'">'+n+'</label>').join('')}</details>
 <label>影响<select id="influence"><option value="searing_exarch">红王</option><option value="eater_of_worlds">蓝王</option><option value="maven">贤主见证</option><option value="none">无影响</option></select>其余沿用装置</label>
 <label>良好的雾魇宝珠<select id="orb">${[0,1,2,3,4,5].map(i=>'<option value="'+i+'">'+i+' 枚 · '+i*20+'%</option>').join('')}</select></label>
@@ -535,7 +562,7 @@ async function mailRun(preview){
   const s=sessionInfo(await request('atlas/session'),{target:400});
   const roll=state(who);
   const reserve=roll.on&&roll.c.queue&&roll.c.tier===c.tier?Math.max(0,roll.c.target-s.n):0;
-  const pool=[...records.values()].filter(m=>regular(m,c)&&allowed(m)&&!s.ids.has(m.id)).map(m=>m.id);
+  const pool=[...records.values()].filter(m=>regular(normalizeMap(m),c)&&allowed(m)&&!s.ids.has(m.id)).map(m=>m.id);
   const keep=Math.max(c.keep,reserve);
   const limit=total<c.high?0:Math.max(0,Math.min(500,pool.length-keep));
   return {records,pool,limit,summary:'背包 '+total+' · 可寄 '+pool.length+' · 预留 '+keep+' · 预计寄 '+limit};
