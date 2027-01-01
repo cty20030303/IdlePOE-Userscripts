@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         IdlePOE 自动洗图与续图
 // @namespace    idlepoe.wil
-// @version      1.1.1
-// @description  常规地图按需加工、腐化复检、自动补位、废图预览和跨角色自动邮寄
+// @version      1.2.0
+// @description  常规地图按需加工、腐化复检、自动补位、废图预览、跨角色自动邮寄和手动批量兑换军团珠宝
 // @match        https://poe.faith.wang/*
 // @license      MIT
 // @author       cty200303gmail.com
@@ -233,7 +233,7 @@ input[type=number]{width:63px;margin-left:auto}input[type=checkbox]{accent-color
 output,small{display:block;color:#a6c5cf;margin-top:6px}pre{max-height:140px;overflow:auto;white-space:pre-wrap;font:12px/1.6 system-ui;margin:6px 0 0}
 footer{display:flex;gap:5px;margin-top:8px}footer button{flex:1}button:disabled{opacity:.5;cursor:default}
 </style><section class="mini"><header><span>◇ 洗图</span><button id="fold">＋</button></header>
-<main><div class="grid"><button id="tabRoll" class="active">洗图与续图</button><button id="tabMail">自动邮寄</button></div>
+<main><div class="grid" style="grid-template-columns:repeat(3,1fr);gap:4px"><button id="tabRoll" class="active">洗图与续图</button><button id="tabMail">自动邮寄</button><button id="tabJewel">珠宝兑换</button></div>
 <div id="rollView"><fieldset><div class="grid">${fields.map(([k,n,min,max])=>'<label>'+n+'<input required type="number" id="'+k+'" min="'+min+'" max="'+max+'"></label>').join('')}</div>
 <small>执行一次直接补至目标，受每轮上限限制。仅定时任务检查启动线。腐化前后共用。关闭入队后，洗图独立按批次运行。队列满时仍可清理。达到洗炼上限后本次定时任务不再重洗该图，重新启动时重置。</small>
 <details><summary>规避危险词缀</summary>${risks.map(([n,k])=>'<label><input type="checkbox" id="b'+k+'">'+n+'</label>').join('')}</details>
@@ -252,7 +252,15 @@ ${Object.entries(flags).map(([k,n])=>'<label class="'+(k==='clean'?'danger':'')+
 <label>检查间隔（分钟）<input type="number" id="mail_min" required min="1" max="1440"></label>
 </fieldset><small>每轮最多一封，含已腐化常规图。跳过绑定、特殊、在刷和排队地图。同阶续图运行时至少预留队列缺口。</small>
 <footer><button id="mailPreview">只读预览</button><button id="mailStart">保存并启动</button><button id="mailStop">停止邮寄</button></footer>
-<output id="mailInfo"></output><small id="mailStatus"></small></div></main></section>`;
+<output id="mailInfo"></output><small id="mailStatus"></small></div><div id="jewelView" hidden>
+<fieldset id="jForm"><small>永恒珠宝换军团裂片 · 每颗 10 枚</small>
+<div class="grid" id="jTypes"></div>
+<label class="danger"><input id="jStorage" type="checkbox">包含储藏箱珠宝</label>
+<footer><button id="jLoad">读取珠宝</button><button id="jAll">全选本页</button><button id="jClear">清空已选</button></footer>
+<footer><button id="jPrev">上一页</button><small id="jPage"></small><button id="jNext">下一页</button></footer>
+<div id="jList" style="overflow:auto;max-height:30vh;background:#0c1822;padding:4px 8px;margin:8px 0"></div>
+<b id="jCount"></b><footer><button id="jTrade" class="danger">确认兑换所选珠宝</button></footer></fieldset>
+<output id="jMsg">默认仅背包，五种可混选。先读取，再勾选。</output></div></main></section>`;
 function fit(x,y){
  const r=host.getBoundingClientRect();
  host.style.left=Math.max(0,Math.min(innerWidth-r.width,x))+'px';
@@ -516,12 +524,123 @@ $('#mailStop').onclick=()=>{
  mailSave(id,{...mailState(id),on:false,version:crypto.randomUUID(),msg:'已停止，已提交的邮件仍可能寄出'});
  sync();
 };
-function tab(mail){
- $('#rollView').hidden=mail;$('#mailView').hidden=!mail;
- $('#tabRoll').classList.toggle('active',!mail);$('#tabMail').classList.toggle('active',mail);
+function tab(name){
+ for(const k of ['Roll','Mail','Jewel']){
+  $('#'+k.toLowerCase()+'View').hidden=k!==name;
+  $('#tab'+k).classList.toggle('active',k===name);
+ }
 }
-$('#tabRoll').onclick=()=>tab(false);
-$('#tabMail').onclick=()=>tab(true);
+for(const name of ['Roll','Mail','Jewel'])$('#tab'+name).onclick=()=>tab(name);
+
+// Manual recipe only. Selection belongs to one filtered page, never to the scheduler.
+(()=>{
+ const types=new Map([['好战的信仰',278],['致命的骄傲',276],['残酷的约束',277],['优雅的狂妄',275],['光彩夺目',279]]);
+ const recipeId='timeless_jewel_splinters',size=64;
+ const form=$('#jForm'),list=$('#jList'),storage=$('#jStorage'),msg=$('#jMsg');
+ const filters=new Map(),selected=new Set();
+ let rows=[],page=0,role='',working=false;
+ function box(parent,label,checked,change){
+  const line=document.createElement('label'),el=document.createElement('input');
+  el.type='checkbox';el.checked=checked;el.onchange=()=>change(el.checked);
+  line.append(el,document.createTextNode(label));parent.append(line);
+  return el;
+ }
+ function reset(){
+  page=0;selected.clear();list.scrollTop=0;draw();
+ }
+ for(const name of types.keys())filters.set(name,box($('#jTypes'),name,true,reset));
+ storage.onchange=reset;
+ function filtered(){return rows.filter(x=>filters.get(x.name).checked&&(!x.stored||storage.checked))}
+ function visible(){return filtered().slice(page*size,(page+1)*size)}
+ function counts(){
+  const chosen=visible().filter(x=>selected.has(x.id));
+  $('#jTrade').disabled=!chosen.length||chosen.length>size;
+  $('#jClear').disabled=!chosen.length;
+  $('#jAll').disabled=chosen.length===visible().length;
+  $('#jCount').textContent='已选 '+chosen.length+' / 64 · 储藏箱 '+chosen.filter(x=>x.stored).length+' · '+chosen.length*10+' 枚裂片';
+ }
+ function draw(){
+  const pages=Math.max(1,Math.ceil(filtered().length/size));
+  page=Math.max(0,Math.min(page,pages-1));
+  $('#jPage').textContent=(page+1)+' / '+pages+' 页 · '+filtered().length+' 颗';
+  $('#jPrev').disabled=!page;$('#jNext').disabled=page+1>=pages;
+  list.replaceChildren();
+  for(const x of visible()){
+   box(list,x.name+' · '+(x.stored?'储藏箱':'背包')+' · 尾号 '+x.id.slice(-6),selected.has(x.id),on=>{
+    if(on)selected.add(x.id);else selected.delete(x.id);counts();
+   });
+  }
+  counts();
+ }
+ $('#jPrev').onclick=()=>{page--;selected.clear();draw();list.scrollTop=0};
+ $('#jNext').onclick=()=>{page++;selected.clear();draw();list.scrollTop=0};
+ $('#jAll').onclick=()=>{for(const x of visible())selected.add(x.id);draw()};
+ $('#jClear').onclick=()=>{selected.clear();draw()};
+ function materials(data){
+  check(Array.isArray(data?.equipment),'材料列表格式变化');
+  const seen=new Set(),out=[];
+  for(const x of data.equipment){
+   if(!types.has(x?.name)||x.base!=='永恒珠宝'||Number(x.rarity)!==4||
+      x.locked||x.isLocked||x.equipped||x.isEquipped||x.favorite||x.isFavorite||
+      ![false,true,0,1].includes(x.inStorage))continue;
+   check(typeof x.id==='string'&&x.id.length>6&&!seen.has(x.id),'材料编号无效或重复');
+   seen.add(x.id);out.push({id:x.id,name:x.name,stored:!!x.inStorage});
+  }
+  return out.sort((a,b)=>Number(a.stored)-Number(b.stored));
+ }
+ async function action(trade){
+  if(working)return;
+  working=true;form.disabled=true;
+  const who=owner(),auth=token();
+  let sent=false;
+  try{
+   check(who&&auth,'请先选择角色');
+   const guard=()=>check(who===owner()&&auth===token(),'角色或登录状态变化，请重新读取');
+   async function request(path,body){
+    guard();
+    const headers={CharacterId:who,Authorization:'Bearer '+auth.replace(/^Bearer\s+/i,''),'Content-Type':'application/json'};
+    if(body)sent=true;
+    const response=await fetch('/api/shop/recipes/'+path,{method:body?'POST':'GET',headers,
+     body:JSON.stringify(body),signal:AbortSignal.timeout(15000),cache:'no-store',redirect:'error'});
+    const result=await response.json();guard();
+    check(response.ok&&result.success===true&&!result.temporary&&!result.data?.preview,result.message||'结果未确认');
+    return result.data;
+   }
+   if(!trade){
+    msg.textContent='正在读取材料…';
+    rows=materials(await request('materials'));role=who;reset();
+    msg.textContent='仅手动兑换。翻页或更改筛选会清空选择。';return;
+   }
+   const chosen=visible().filter(x=>selected.has(x.id));
+   check(role===who&&chosen.length>0&&chosen.length<=size&&chosen.length===selected.size,'请重新读取并选择珠宝');
+   const expected=new Map(),summary=[];
+   for(const [name,k] of types){
+    const n=chosen.filter(x=>x.name===name).length;
+    if(n){expected.set(k,n*10);summary.push(name+' × '+n+' → '+n*10+' 枚')}
+   }
+   if(!confirm(['即将消耗 '+chosen.length+' 颗永恒珠宝，其中储藏箱 '+chosen.filter(x=>x.stored).length+' 颗。',
+     ...summary,'不筛选种子，兑换后无法撤销。确认兑换？'].join('\n'))){msg.textContent='已取消';return}
+   check(navigator.locks,'当前浏览器不支持跨页互斥');
+   await navigator.locks.request('idlepoe.jewels.'+who,{ifAvailable:true},async lock=>{
+    check(lock,'另一个页面正在兑换');
+    msg.textContent='正在复核配方和已选材料…';
+    const recipes=await request('trade');
+    check(Array.isArray(recipes)&&recipes.filter(r=>r.id===recipeId&&r.equipment&&r.name==='永恒珠宝换军团裂片'&&/10/.test(r.materials)).length===1,'配方已变化');
+    const latest=materials(await request('materials')),byId=new Map(latest.map(x=>[x.id,x]));
+    check(chosen.every(x=>byId.get(x.id)?.name===x.name&&byId.get(x.id).stored===x.stored),'已选材料或位置发生变化');
+    const data=await request('trade',{recipeId,equipmentIds:chosen.map(x=>x.id),skillStoneIds:[],currencies:{}});
+    for(const [k,n] of expected)check(Number(data?.currencies?.[k])===n,'裂片回报未确认');
+    rows=latest.filter(x=>!selected.has(x.id));selected.clear();draw();list.scrollTop=0;
+    msg.textContent='已兑换 '+chosen.length+' 颗，获得 '+chosen.length*10+' 枚裂片。';
+   });
+  }catch(e){
+   rows=[];role='';reset();msg.textContent=e.message+(sent?'。可能已消耗，请核对库存，未重试。':'。未提交兑换。');
+  }finally{working=false;form.disabled=false}
+ }
+ $('#jLoad').onclick=()=>action(false);
+ $('#jTrade').onclick=()=>action(true);
+ draw();
+})();
 async function mailRun(preview){
  if(mailing||!id||(!preview&&Date.now()<mailRetry))return;
  const who=id,auth=token(),version=mailState(who).version;
