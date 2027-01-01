@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 自动洗图与续图
 // @namespace    idlepoe.wil
-// @version      1.2.1
+// @version      1.2.2
 // @description  常规地图按需加工、腐化复检、自动补位、废图预览、跨角色自动邮寄和手动批量兑换军团珠宝
 // @match        https://poe.faith.wang/*
 // @license      MIT
@@ -260,10 +260,10 @@ ${Object.entries(flags).map(([k,n])=>'<label class="'+(k==='clean'?'danger':'')+
 <footer><button id="jPrev">上一页</button><small id="jPage"></small><button id="jNext">下一页</button></footer>
 <div id="jList" style="overflow:auto;max-height:30vh;background:#0c1822;padding:4px 8px;margin:8px 0"></div>
 <b id="jCount"></b><footer><button id="jTrade" class="danger">仅兑换本页勾选</button></footer>
-<footer><button id="jBatch" class="danger">跨页兑换勾选类型</button></footer>
-<small>跨页按上方类型兑换全部，不看单颗勾选。每批最多 64 颗。</small></fieldset>
-<button hidden id="jStop" class="danger">停止后续批次</button>
-<output id="jMsg">默认仅背包。跨页兑换会先读取库存并显示确认清单。</output></div></main></section>`;
+<footer><button id="jBatch" class="danger">一键兑换勾选类型（全部页）</button></footer>
+<small>按上方类型直接兑换全部，不看单颗勾选和种子。每批最多 64 颗，无二次确认。</small></fieldset>
+<button hidden id="jStop" class="danger">停止兑换</button>
+<output id="jMsg">默认仅背包，点击一键兑换即可开始。</output></div></main></section>`;
 function fit(x,y){
  const r=host.getBoundingClientRect();
  host.style.left=Math.max(0,Math.min(innerWidth-r.width,x))+'px';
@@ -599,6 +599,7 @@ for(const name of ['Roll','Mail','Jewel'])$('#tab'+name).onclick=()=>tab(name);
   working=true;form.disabled=true;
   const who=owner(),auth=token();
   let sent=false,done=0;stopping=false;
+  halt.hidden=!trade;halt.disabled=false;
   try{
    check(who&&auth,'请先选择角色');
    const guard=()=>check(who===owner()&&auth===token(),'角色或登录状态变化，请重新读取');
@@ -621,25 +622,20 @@ for(const name of ['Roll','Mail','Jewel'])$('#tab'+name).onclick=()=>tab(name);
     check([...filters.values()].some(x=>x.checked),'请先勾选珠宝类型');
     msg.textContent='正在读取全部符合条件的珠宝…';
     rows=materials(await request('materials'));role=who;reset();
+    if(stopping){msg.textContent='已停止，未提交兑换';return}
    }
    const chosen=all?filtered():visible().filter(x=>selected.has(x.id));
    if(!chosen.length){msg.textContent='当前范围没有可兑换的珠宝';return}
    check(role===who&&(all||(chosen.length<=size&&chosen.length===selected.size)),'请重新读取并选择珠宝');
-   const batches=Math.ceil(chosen.length/size),summary=[];
-   for(const name of types.keys()){
-    const n=chosen.filter(x=>x.name===name).length;
-    if(n)summary.push(name+' × '+n+' → '+n*10+' 枚');
-   }
-   if(!confirm([all?'跨页兑换全部勾选类型，不看单颗勾选。':'仅兑换本页勾选。',
-     '共 '+batches+' 批，预计获得 '+chosen.length*10+' 枚裂片。','即将消耗 '+chosen.length+' 颗永恒珠宝，其中储藏箱 '+chosen.filter(x=>x.stored).length+' 颗。',
-     ...summary,'不筛选种子，兑换后无法撤销。确认兑换？'].join('\n'))){msg.textContent='已取消';return}
+   const batches=Math.ceil(chosen.length/size);
+   if(stopping){msg.textContent='已停止，未提交兑换';return}
    check(navigator.locks,'当前浏览器不支持跨页互斥');
    await navigator.locks.request('idlepoe.jewels.'+who,{ifAvailable:true},async lock=>{
     check(lock,'另一个页面正在兑换');
+    if(stopping){msg.textContent='已停止，未提交兑换';return}
     msg.textContent='正在复核配方和已选材料…';
     const recipes=await request('trade');
     check(Array.isArray(recipes)&&recipes.filter(r=>r.id===recipeId&&r.equipment&&r.name==='永恒珠宝换军团裂片'&&/10/.test(r.materials)).length===1,'配方已变化');
-    halt.hidden=batches===1;halt.disabled=false;
     const consumed=new Set();
     while(done<chosen.length&&!stopping){
      const batch=chosen.slice(done,done+size);
