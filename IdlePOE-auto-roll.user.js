@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdlePOE 自动洗图与续图
 // @namespace    idlepoe.wil
-// @version      1.2.0
+// @version      1.2.1
 // @description  常规地图按需加工、腐化复检、自动补位、废图预览、跨角色自动邮寄和手动批量兑换军团珠宝
 // @match        https://poe.faith.wang/*
 // @license      MIT
@@ -259,8 +259,11 @@ ${Object.entries(flags).map(([k,n])=>'<label class="'+(k==='clean'?'danger':'')+
 <footer><button id="jLoad">读取珠宝</button><button id="jAll">全选本页</button><button id="jClear">清空已选</button></footer>
 <footer><button id="jPrev">上一页</button><small id="jPage"></small><button id="jNext">下一页</button></footer>
 <div id="jList" style="overflow:auto;max-height:30vh;background:#0c1822;padding:4px 8px;margin:8px 0"></div>
-<b id="jCount"></b><footer><button id="jTrade" class="danger">确认兑换所选珠宝</button></footer></fieldset>
-<output id="jMsg">默认仅背包，五种可混选。先读取，再勾选。</output></div></main></section>`;
+<b id="jCount"></b><footer><button id="jTrade" class="danger">仅兑换本页勾选</button></footer>
+<footer><button id="jBatch" class="danger">跨页兑换勾选类型</button></footer>
+<small>跨页按上方类型兑换全部，不看单颗勾选。每批最多 64 颗。</small></fieldset>
+<button hidden id="jStop" class="danger">停止后续批次</button>
+<output id="jMsg">默认仅背包。跨页兑换会先读取库存并显示确认清单。</output></div></main></section>`;
 function fit(x,y){
  const r=host.getBoundingClientRect();
  host.style.left=Math.max(0,Math.min(innerWidth-r.width,x))+'px';
@@ -588,11 +591,14 @@ for(const name of ['Roll','Mail','Jewel'])$('#tab'+name).onclick=()=>tab(name);
   }
   return out.sort((a,b)=>Number(a.stored)-Number(b.stored));
  }
- async function action(trade){
+ const halt=$('#jStop');
+ let stopping=false;
+ halt.onclick=()=>{stopping=true;halt.disabled=true;msg.textContent='正在停止，不再提交下一批…'};
+ async function action(trade,all=false){
   if(working)return;
   working=true;form.disabled=true;
   const who=owner(),auth=token();
-  let sent=false;
+  let sent=false,done=0;stopping=false;
   try{
    check(who&&auth,'请先选择角色');
    const guard=()=>check(who===owner()&&auth===token(),'角色或登录状态变化，请重新读取');
@@ -611,14 +617,21 @@ for(const name of ['Roll','Mail','Jewel'])$('#tab'+name).onclick=()=>tab(name);
     rows=materials(await request('materials'));role=who;reset();
     msg.textContent='仅手动兑换。翻页或更改筛选会清空选择。';return;
    }
-   const chosen=visible().filter(x=>selected.has(x.id));
-   check(role===who&&chosen.length>0&&chosen.length<=size&&chosen.length===selected.size,'请重新读取并选择珠宝');
-   const expected=new Map(),summary=[];
-   for(const [name,k] of types){
-    const n=chosen.filter(x=>x.name===name).length;
-    if(n){expected.set(k,n*10);summary.push(name+' × '+n+' → '+n*10+' 枚')}
+   if(all){
+    check([...filters.values()].some(x=>x.checked),'请先勾选珠宝类型');
+    msg.textContent='正在读取全部符合条件的珠宝…';
+    rows=materials(await request('materials'));role=who;reset();
    }
-   if(!confirm(['即将消耗 '+chosen.length+' 颗永恒珠宝，其中储藏箱 '+chosen.filter(x=>x.stored).length+' 颗。',
+   const chosen=all?filtered():visible().filter(x=>selected.has(x.id));
+   if(!chosen.length){msg.textContent='当前范围没有可兑换的珠宝';return}
+   check(role===who&&(all||(chosen.length<=size&&chosen.length===selected.size)),'请重新读取并选择珠宝');
+   const batches=Math.ceil(chosen.length/size),summary=[];
+   for(const name of types.keys()){
+    const n=chosen.filter(x=>x.name===name).length;
+    if(n)summary.push(name+' × '+n+' → '+n*10+' 枚');
+   }
+   if(!confirm([all?'跨页兑换全部勾选类型，不看单颗勾选。':'仅兑换本页勾选。',
+     '共 '+batches+' 批，预计获得 '+chosen.length*10+' 枚裂片。','即将消耗 '+chosen.length+' 颗永恒珠宝，其中储藏箱 '+chosen.filter(x=>x.stored).length+' 颗。',
      ...summary,'不筛选种子，兑换后无法撤销。确认兑换？'].join('\n'))){msg.textContent='已取消';return}
    check(navigator.locks,'当前浏览器不支持跨页互斥');
    await navigator.locks.request('idlepoe.jewels.'+who,{ifAvailable:true},async lock=>{
@@ -626,19 +639,36 @@ for(const name of ['Roll','Mail','Jewel'])$('#tab'+name).onclick=()=>tab(name);
     msg.textContent='正在复核配方和已选材料…';
     const recipes=await request('trade');
     check(Array.isArray(recipes)&&recipes.filter(r=>r.id===recipeId&&r.equipment&&r.name==='永恒珠宝换军团裂片'&&/10/.test(r.materials)).length===1,'配方已变化');
-    const latest=materials(await request('materials')),byId=new Map(latest.map(x=>[x.id,x]));
-    check(chosen.every(x=>byId.get(x.id)?.name===x.name&&byId.get(x.id).stored===x.stored),'已选材料或位置发生变化');
-    const data=await request('trade',{recipeId,equipmentIds:chosen.map(x=>x.id),skillStoneIds:[],currencies:{}});
-    for(const [k,n] of expected)check(Number(data?.currencies?.[k])===n,'裂片回报未确认');
-    rows=latest.filter(x=>!selected.has(x.id));selected.clear();draw();list.scrollTop=0;
-    msg.textContent='已兑换 '+chosen.length+' 颗，获得 '+chosen.length*10+' 枚裂片。';
+    halt.hidden=batches===1;halt.disabled=false;
+    const consumed=new Set();
+    while(done<chosen.length&&!stopping){
+     const batch=chosen.slice(done,done+size);
+     const index=Math.floor(done/size)+1;
+     msg.textContent='第 '+index+' / '+batches+' 批 · 已核实 '+done+' / '+chosen.length+' 颗';
+     const latest=materials(await request('materials')),byId=new Map(latest.map(x=>[x.id,x]));
+     if(stopping)break;
+     check(batch.every(x=>byId.get(x.id)?.name===x.name&&byId.get(x.id).stored===x.stored),'已选材料或位置发生变化');
+     const expected=new Map();
+     for(const x of batch){
+      const k=types.get(x.name);
+      expected.set(k,(expected.get(k)||0)+10);
+     }
+     const data=await request('trade',{recipeId,equipmentIds:batch.map(x=>x.id),skillStoneIds:[],currencies:{}});
+     for(const [k,n] of expected)check(Number(data?.currencies?.[k])===n,'裂片回报未确认');
+     sent=false;done+=batch.length;
+     for(const x of batch)consumed.add(x.id);
+     rows=latest.filter(x=>!consumed.has(x.id));selected.clear();draw();list.scrollTop=0;
+     if(done<chosen.length&&!stopping)await new Promise(resolve=>setTimeout(resolve,350));
+    }
+    msg.textContent=(done<chosen.length?'已停止 · ':'')+'已兑换 '+done+' 颗，获得 '+done*10+' 枚裂片。';
    });
   }catch(e){
-   rows=[];role='';reset();msg.textContent=e.message+(sent?'。可能已消耗，请核对库存，未重试。':'。未提交兑换。');
-  }finally{working=false;form.disabled=false}
+   rows=[];role='';reset();msg.textContent='已核实 '+done+' 颗 · '+e.message+(sent?'。本批可能已消耗，请核对库存，未重试。':'。未提交本批。');
+  }finally{halt.hidden=true;working=false;form.disabled=false}
  }
  $('#jLoad').onclick=()=>action(false);
  $('#jTrade').onclick=()=>action(true);
+ $('#jBatch').onclick=()=>action(true,true);
  draw();
 })();
 async function mailRun(preview){
